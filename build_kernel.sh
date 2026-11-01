@@ -16,6 +16,8 @@ export OBJSIZE="${TC_DIR}/neutron-clang-06092026/bin/llvm-size"
 export LD="${TC_DIR}/neutron-clang-06092026/bin/ld.lld"
 
 export PATH="${TC_DIR}/neutron-clang-06092026/bin:${PATH}"
+rm -rf out
+make mrproper
 
 export OPT_FLAGS="-O3 -mcpu=cortex-a53+crypto+crc -ffp-contract=fast -mllvm -enable-epilogue-vectorization -mllvm -polly"
 
