@@ -23,32 +23,12 @@ export KCFLAGS="${OPT_FLAGS}"
 
 JOBS=$(nproc)
 
-echo "=========================================="
-echo " Select Build Target Variant"
-echo "=========================================="
-echo "1) Normal Build (A125F_defconfig)"
-echo "2) DroidSpaces Build (A125F_defconfig + droidspaces_defconfig)"
-echo "=========================================="
-read -rp "Enter choice [1-2]: " BUILD_CHOICE
 
 mkdir -p "$(pwd)/out"
 
 export MAKE_FLAGS="ARCH=${ARCH} LLVM=1 LLVM_IAS=1 CC=${CC} LD=${LD} AR=${AR} NM=${NM} OBJCOPY=${OBJCOPY} OBJDUMP=${OBJDUMP} STRIP=${STRIP} CLANG_TRIPLE=${CLANG_TRIPLE} CROSS_COMPILE=${CROSS_COMPILE}"
 
-case "${BUILD_CHOICE}" in
-    1)
-        echo "[+] Applying A125F_defconfig..."
-        make -C "$(pwd)" O="$(pwd)/out" A125F_defconfig ${MAKE_FLAGS}
-        ;;
-    2)
-        echo "[+] Applying A125F_defconfig + droidspaces_defconfig..."
-        make -C "$(pwd)" O="$(pwd)/out" A125F_defconfig droidspaces_defconfig ${MAKE_FLAGS}
-        ;;
-    *)
-        echo "[-] Invalid option selected. Exiting."
-        exit 1
-        ;;
-esac
+make -C "$(pwd)" O="$(pwd)/out" A125F_defconfig ${MAKE_FLAGS}
 
 echo "[+] Starting build process with ${JOBS} CPU threads..."
 make -C "$(pwd)" O="$(pwd)/out" -j"${JOBS}" ${MAKE_FLAGS}
