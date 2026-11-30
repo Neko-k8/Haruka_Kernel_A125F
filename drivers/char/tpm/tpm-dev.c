@@ -41,7 +41,7 @@ static int tpm_open(struct inode *inode, struct file *file)
 
 	tpm_common_open(file, chip, priv);
 
-	return nonseekable_open(inode, file);
+	return 0;
 
  out:
 	clear_bit(0, &chip->is_open);

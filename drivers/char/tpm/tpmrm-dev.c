@@ -30,7 +30,7 @@ static int tpmrm_open(struct inode *inode, struct file *file)
 
 	tpm_common_open(file, chip, &priv->priv);
 
-	return nonseekable_open(inode, file);
+	return 0;
 }
 
 static int tpmrm_release(struct inode *inode, struct file *file)

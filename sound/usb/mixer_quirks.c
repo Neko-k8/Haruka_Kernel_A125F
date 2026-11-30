@@ -346,7 +346,6 @@ static int snd_audigy2nx_led_put(struct snd_kcontrol *kcontrol,
 	int index = kcontrol->private_value & 0xff;
 	unsigned int value = ucontrol->value.integer.value[0];
 	int old_value = kcontrol->private_value >> 8;
-	unsigned long old_pval = kcontrol->private_value;
 	int err;
 
 	if (value > 1)
@@ -355,11 +354,7 @@ static int snd_audigy2nx_led_put(struct snd_kcontrol *kcontrol,
 		return 0;
 	kcontrol->private_value = (value << 8) | index;
 	err = snd_audigy2nx_led_update(mixer, value, index);
-	if (err < 0) {
-		kcontrol->private_value = old_pval;
-		return err;
-	}
-	return 1;
+	return err < 0 ? err : 1;
 }
 
 static int snd_audigy2nx_led_resume(struct usb_mixer_elem_list *list)
@@ -509,7 +504,6 @@ static int snd_emu0204_ch_switch_put(struct snd_kcontrol *kcontrol,
 	struct usb_mixer_elem_list *list = snd_kcontrol_chip(kcontrol);
 	struct usb_mixer_interface *mixer = list->mixer;
 	unsigned int value = ucontrol->value.enumerated.item[0];
-	unsigned long old_pval = kcontrol->private_value;
 	int err;
 
 	if (value > 1)
@@ -520,11 +514,7 @@ static int snd_emu0204_ch_switch_put(struct snd_kcontrol *kcontrol,
 
 	kcontrol->private_value = value;
 	err = snd_emu0204_ch_switch_update(mixer, value);
-	if (err < 0) {
-		kcontrol->private_value = old_pval;
-		return err;
-	}
-	return 1;
+	return err < 0 ? err : 1;
 }
 
 static int snd_emu0204_ch_switch_resume(struct usb_mixer_elem_list *list)
@@ -594,30 +584,46 @@ static bool snd_dualsense_ih_match(struct input_handler *handler,
 {
 	struct dualsense_mixer_elem_info *mei;
 	struct usb_device *snd_dev;
-	struct device *parent;
+	char *input_dev_path, *usb_dev_path;
+	size_t usb_dev_path_len;
+	bool match = false;
 
 	mei = container_of(handler, struct dualsense_mixer_elem_info, ih);
 	snd_dev = mei->info.head.mixer->chip->dev;
 
+	input_dev_path = kobject_get_path(&dev->dev.kobj, GFP_KERNEL);
+	if (!input_dev_path) {
+		dev_warn(&snd_dev->dev, "Failed to get input dev path\n");
+		return false;
+	}
+
+	usb_dev_path = kobject_get_path(&snd_dev->dev.kobj, GFP_KERNEL);
+	if (!usb_dev_path) {
+		dev_warn(&snd_dev->dev, "Failed to get USB dev path\n");
+		goto free_paths;
+	}
+
 	/*
 	 * Ensure the VID:PID matched input device supposedly owned by the
 	 * hid-playstation driver belongs to the actual hardware handled by
-	 * the current USB audio device.
+	 * the current USB audio device, which implies input_dev_path being
+	 * a subpath of usb_dev_path.
 	 *
 	 * This verification is necessary when there is more than one identical
 	 * controller attached to the host system.
-	 *
-	 * The input device is registered below the HID device, USB interface and
-	 * USB device, so compare the parent chain directly instead of building
-	 * kobject path strings. This avoids dereferencing kobject names while the
-	 * USB device hierarchy is being torn down during disconnect.
 	 */
-	for (parent = dev->dev.parent; parent; parent = parent->parent) {
-		if (parent == &snd_dev->dev)
-			return true;
-	}
+	usb_dev_path_len = strlen(usb_dev_path);
+	if (usb_dev_path_len >= strlen(input_dev_path))
+		goto free_paths;
 
-	return false;
+	usb_dev_path[usb_dev_path_len] = '/';
+	match = !memcmp(input_dev_path, usb_dev_path, usb_dev_path_len + 1);
+
+free_paths:
+	kfree(input_dev_path);
+	kfree(usb_dev_path);
+
+	return match;
 }
 
 static int snd_dualsense_ih_connect(struct input_handler *handler,
@@ -835,11 +841,7 @@ static int snd_xonar_u1_switch_put(struct snd_kcontrol *kcontrol,
 
 	kcontrol->private_value = new_status;
 	err = snd_xonar_u1_switch_update(list->mixer, new_status);
-	if (err < 0) {
-		kcontrol->private_value = old_status;
-		return err;
-	}
-	return 1;
+	return err < 0 ? err : 1;
 }
 
 static int snd_xonar_u1_switch_resume(struct usb_mixer_elem_list *list)
@@ -1047,8 +1049,7 @@ static int snd_nativeinstruments_control_put(struct snd_kcontrol *kcontrol,
 					     struct snd_ctl_elem_value *ucontrol)
 {
 	struct usb_mixer_elem_list *list = snd_kcontrol_chip(kcontrol);
-	unsigned long old_pval = kcontrol->private_value;
-	u8 oldval = (old_pval >> 24) & 0xff;
+	u8 oldval = (kcontrol->private_value >> 24) & 0xff;
 	u8 newval = ucontrol->value.integer.value[0];
 	int err;
 
@@ -1058,11 +1059,7 @@ static int snd_nativeinstruments_control_put(struct snd_kcontrol *kcontrol,
 	kcontrol->private_value &= ~(0xff << 24);
 	kcontrol->private_value |= (unsigned int)newval << 24;
 	err = snd_ni_update_cur_val(list);
-	if (err < 0) {
-		kcontrol->private_value = old_pval;
-		return err;
-	}
-	return 1;
+	return err < 0 ? err : 1;
 }
 
 static struct snd_kcontrol_new snd_nativeinstruments_ta6_mixers[] = {
@@ -1220,8 +1217,7 @@ static int snd_ftu_eff_switch_put(struct snd_kcontrol *kctl,
 					struct snd_ctl_elem_value *ucontrol)
 {
 	struct usb_mixer_elem_list *list = snd_kcontrol_chip(kctl);
-	unsigned long old_pval = list->kctl->private_value;
-	unsigned int pval = old_pval;
+	unsigned int pval = list->kctl->private_value;
 	int cur_val, err, new_val;
 
 	cur_val = pval >> 24;
@@ -1232,11 +1228,7 @@ static int snd_ftu_eff_switch_put(struct snd_kcontrol *kctl,
 	kctl->private_value &= ~(0xff << 24);
 	kctl->private_value |= new_val << 24;
 	err = snd_ftu_eff_switch_update(list);
-	if (err < 0) {
-		kctl->private_value = old_pval;
-		return err;
-	}
-	return 1;
+	return err < 0 ? err : 1;
 }
 
 static int snd_ftu_create_effect_switch(struct usb_mixer_interface *mixer,
@@ -2034,18 +2026,13 @@ static int snd_soundblaster_e1_switch_put(struct snd_kcontrol *kcontrol,
 {
 	struct usb_mixer_elem_list *list = snd_kcontrol_chip(kcontrol);
 	unsigned char value = !!ucontrol->value.integer.value[0];
-	unsigned long old_pval = kcontrol->private_value;
 	int err;
 
 	if (kcontrol->private_value == value)
 		return 0;
 	kcontrol->private_value = value;
 	err = snd_soundblaster_e1_switch_update(list->mixer, value);
-	if (err < 0) {
-		kcontrol->private_value = old_pval;
-		return err;
-	}
-	return 1;
+	return err < 0 ? err : 1;
 }
 
 static int snd_soundblaster_e1_switch_resume(struct usb_mixer_elem_list *list)

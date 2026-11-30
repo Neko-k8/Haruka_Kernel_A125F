@@ -948,13 +948,13 @@ int rt6_route_rcv(struct net_device *dev, u8 *opt, int len,
 	} else if (rinfo->prefix_len > 128) {
 		return -EINVAL;
 	} else if (rinfo->prefix_len > 64) {
-		/* RFC 4191: Length MUST be 3 when Prefix Length > 64 */
-		if (rinfo->length < 3)
+		if (rinfo->length < 2) {
 			return -EINVAL;
+		}
 	} else if (rinfo->prefix_len > 0) {
-		/* RFC 4191: Length MUST be 2 or 3 when Prefix Length > 0 */
-		if (rinfo->length < 2)
+		if (rinfo->length < 1) {
 			return -EINVAL;
+		}
 	}
 
 	pref = rinfo->route_pref;
@@ -3092,11 +3092,11 @@ static unsigned int ip6_default_advmss(const struct dst_entry *dst)
 	/*
 	 * Maximal non-jumbo IPv6 payload is IPV6_MAXPLEN and
 	 * corresponding MSS is IPV6_MAXPLEN - tcp_header_size.
-	 * Limit the default MSS to GSO_BY_FRAGS - 1 to avoid
-	 * collision with the GSO_BY_FRAGS magic value (0xFFFF).
+	 * IPV6_MAXPLEN is also valid and means: "any MSS,
+	 * rely only on pmtu discovery"
 	 */
 	if (mtu > IPV6_MAXPLEN - sizeof(struct tcphdr))
-		mtu = min_t(unsigned int, IPV6_MAXPLEN, GSO_BY_FRAGS - 1);
+		mtu = IPV6_MAXPLEN;
 	return mtu;
 }
 

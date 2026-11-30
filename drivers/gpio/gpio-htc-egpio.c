@@ -345,10 +345,7 @@ static int __init egpio_probe(struct platform_device *pdev)
 		chip->base            = pdata->chip[i].gpio_base;
 		chip->ngpio           = pdata->chip[i].num_gpios;
 
-		ret = devm_gpiochip_add_data(&pdev->dev, chip, &ei->chip[i]);
-		if (ret)
-			return dev_err_probe(&pdev->dev, ret,
-					     "failed to register gpiochip %d\n", i);
+		gpiochip_add_data(chip, &ei->chip[i]);
 	}
 
 	/* Set initial pin values */
