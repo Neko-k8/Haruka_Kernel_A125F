@@ -422,8 +422,8 @@ void mmc_remove_card(struct mmc_card *card)
 				err_log[0].wp_cnt, err_log[0].oor_cnt, total_c_cnt, total_t_cnt);
 		}
 		device_del(&card->dev);
+		of_node_put(card->dev.of_node);
 	}
-	of_node_put(card->dev.of_node);
 
 	if (host->cqe_enabled) {
 		host->cqe_ops->cqe_disable(host);
