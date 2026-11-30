@@ -166,10 +166,10 @@ static void update_burst_score(struct sched_entity *se) {
 	prio = p->static_prio - MAX_RT_PRIO;
 	prev_prio = min(39, prio + se->burst_score);
 
-	se->burst_score = se->burst_penalty >> 2;
+	se->burst_score = sched_bore ? (se->burst_penalty >> 2) : 0;
 
 	new_prio = min(39, prio + se->burst_score);
-	if (new_prio != prev_prio)
+	if (new_prio != prev_prio && !idle_policy(p->policy))
 		reweight_task(p, new_prio);
 }
 

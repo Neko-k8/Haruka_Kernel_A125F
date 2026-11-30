@@ -721,7 +721,9 @@ static void set_load_weight(struct task_struct *p, bool update_load)
 		p->se.runnable_weight = load->weight;
 		return;
 	}
-
+#ifdef CONFIG_SCHED_BORE
+	prio = min(39, prio + p->se.burst_score);
+#endif
 	/*
 	 * SCHED_OTHER tasks have to update their load when changing their
 	 * weight
@@ -2999,7 +3001,7 @@ int wake_up_state(struct task_struct *p, unsigned int state)
 }
 
 #ifdef CONFIG_SCHED_BORE
-extern u8   sched_burst_fork_atavistic;
+extern uint sched_burst_fork_atavistic;
 extern uint sched_burst_cache_lifetime;
 
 static void __init sched_init_bore(void) {
@@ -3011,7 +3013,7 @@ static void __init sched_init_bore(void) {
 	init_task.se.child_burst_last_cached = 0;
 }
 
-void inline sched_fork_bore(struct task_struct *p) {
+static inline void sched_fork_bore(struct task_struct *p) {
 	p->se.burst_time = 0;
 	p->se.curr_burst_penalty = 0;
 	p->se.burst_score = 0;
