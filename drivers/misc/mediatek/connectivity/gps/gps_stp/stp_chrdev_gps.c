@@ -10,6 +10,7 @@
 #include <linux/cdev.h>
 #include <linux/sched.h>
 #include <linux/device.h>
+#include <linux/mutex.h>
 #include <linux/pm_wakeup.h>
 #include <asm/current.h>
 #include <linux/uaccess.h>
@@ -123,6 +124,8 @@ static int GPS_devs = 1;	/* device count */
 static int GPS_major = GPS_DEV_MAJOR;	/* dynamic allocation */
 module_param(GPS_major, uint, 0);
 static struct cdev GPS_cdev;
+static DEFINE_MUTEX(gps_init_lock);
+static bool gps_initialized;
 
 #ifdef MTK_GENERIC_HAL
 static int GPS2_devs = 2;	/* device count */
@@ -1262,9 +1265,13 @@ static int GPS_init(void)
 #endif
 #endif
 	int alloc_ret = 0;
-	md_status_addr = 0;
 
-	/*ExtB P220930-01579 add for  CAIC jinzhao 20221014*/
+	mutex_lock(&gps_init_lock);
+	if (gps_initialized) {
+		mutex_unlock(&gps_init_lock);
+		return 0;
+	}
+
 	md_status_addr = 0;
 
 #ifdef CONFIG_GPS_CTRL_LNA_SUPPORT
@@ -1275,6 +1282,7 @@ static int GPS_init(void)
 	alloc_ret = register_chrdev_region(dev, 1, GPS_DRIVER_NAME);
 	if (alloc_ret) {
 		pr_info("fail to register chrdev\n");
+		mutex_unlock(&gps_init_lock);
 		return alloc_ret;
 	}
 
@@ -1298,6 +1306,7 @@ static int GPS_init(void)
 	alloc_ret = register_chrdev_region(dev2, 1, GPS2_DRIVER_NAME);
 	if (alloc_ret) {
 		pr_info("fail to register chrdev\n");
+		mutex_unlock(&gps_init_lock);
 		return alloc_ret;
 	}
 
@@ -1322,6 +1331,7 @@ static int GPS_init(void)
 	alloc_ret = register_chrdev_region(dev2, 1, GPS2_DRIVER_NAME);
 	if (alloc_ret) {
 		pr_info("fail to register chrdev\n");
+		mutex_unlock(&gps_init_lock);
 		return alloc_ret;
 	}
 
@@ -1406,6 +1416,8 @@ static int GPS_init(void)
 
 #endif
 
+	gps_initialized = true;
+	mutex_unlock(&gps_init_lock);
 	return 0;
 
 error:
@@ -1459,6 +1471,7 @@ error:
 #endif
 	}
 
+	mutex_unlock(&gps_init_lock);
 	return -1;
 }
 
@@ -1472,6 +1485,12 @@ static void GPS_exit(void)
 	dev_t dev2 = MKDEV(GPS_major, 1);
 #endif
 #endif
+	mutex_lock(&gps_init_lock);
+	if (!gps_initialized) {
+		mutex_unlock(&gps_init_lock);
+		return;
+	}
+
 #if WMT_CREATE_NODE_DYNAMIC || REMOVE_MK_NODE
 	device_destroy(stpgps_class, dev);
 	class_destroy(stpgps_class);
@@ -1514,6 +1533,9 @@ static void GPS_exit(void)
 	wakeup_source_unregister(gps2_wake_lock_ptr);
 #endif
 #endif
+
+	gps_initialized = false;
+	mutex_unlock(&gps_init_lock);
 }
 
 int mtk_wcn_stpgps_drv_init(void)
