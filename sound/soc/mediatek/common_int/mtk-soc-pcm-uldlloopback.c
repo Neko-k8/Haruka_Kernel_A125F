@@ -73,20 +73,22 @@ static int lpbk_in_use_lch_get(struct snd_kcontrol *kcontrol,
 			       struct snd_ctl_elem_value *ucontrol)
 {
 	pr_debug("m_input_use_lch = %d\n", m_input_use_lch);
-	ucontrol->value.integer.value[0] = m_input_use_lch;
+	ucontrol->value.enumerated.item[0] = m_input_use_lch;
 	return 0;
 }
 
 static int lpbk_in_use_lch_set(struct snd_kcontrol *kcontrol,
 			       struct snd_ctl_elem_value *ucontrol)
 {
+	unsigned int input = ucontrol->value.enumerated.item[0];
+
 	pr_debug("%s()\n", __func__);
-	if (ucontrol->value.enumerated.item[0] > ARRAY_SIZE(switch_texts)) {
+	if (input >= ARRAY_SIZE(switch_texts)) {
 		pr_err("return -EINVAL\n");
 		return -EINVAL;
 	}
 
-	m_input_use_lch = ucontrol->value.integer.value[0];
+	m_input_use_lch = input;
 
 	return 0;
 }
@@ -95,14 +97,21 @@ static int lpbk_in_use_single_ch_get(struct snd_kcontrol *kcontrol,
 				     struct snd_ctl_elem_value *ucontrol)
 {
 	pr_debug("m_input_use_single_ch = %d\n", m_input_use_single_ch);
-	ucontrol->value.integer.value[0] = m_input_use_single_ch;
+	ucontrol->value.enumerated.item[0] = m_input_use_single_ch;
 	return 0;
 }
 
 static int lpbk_in_use_single_ch_set(struct snd_kcontrol *kcontrol,
 				     struct snd_ctl_elem_value *ucontrol)
 {
-	m_input_use_single_ch = ucontrol->value.integer.value[0];
+	unsigned int input = ucontrol->value.enumerated.item[0];
+
+	if (input >= ARRAY_SIZE(LR_channel_switch)) {
+		pr_err("%s, control value %u is invalid\n", __func__, input);
+		return -EINVAL;
+	}
+
+	m_input_use_single_ch = input;
 	pr_debug("%s(), m_input_use_single_ch = %d\n", __func__,
 		 m_input_use_single_ch);
 
@@ -301,14 +310,13 @@ static int mtk_uldlloopbackpcm_close(struct snd_pcm_substream *substream)
 
 	/* stop DAC output */
 	SetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_OUT_DAC, false);
-	if (!GetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_OUT_DAC))
+	if (!GetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_OUT_DAC)) {
 		SetI2SDacEnable(false);
+	}
 
-	/* stop I2S */
-	Afe_Set_Reg(AFE_I2S_CON3, 0x0, 0x1);
-	Afe_Set_Reg(AFE_I2S_CON, 0x0, 0x1);
-	Afe_Set_Reg(AFE_I2S_CON1, 0x0, 0x1);
-	Afe_Set_Reg(AFE_I2S_CON2, 0x0, 0x1);
+	SetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_OUT_2, false);
+	if (!GetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_OUT_2))
+		Afe_Set_Reg(AFE_I2S_CON3, 0x0, 0x1);
 
 	EnableAfe(false);
 
@@ -438,10 +446,19 @@ static int mtk_uldlloopback_pcm_prepare(struct snd_pcm_substream *substream)
 	u32AudioI2S |= Soc_Aud_I2S_FORMAT_I2S << 3; /* us3 I2s format */
 	u32AudioI2S |= mI2SWLen << 1;
 	pr_debug("u32AudioI2S= 0x%x\n", u32AudioI2S);
-	Afe_Set_Reg(AFE_I2S_CON3, u32AudioI2S | 1, AFE_MASK_ALL);
 
 	/* start I2S DAC out */
 	if (!state->paths_enabled) {
+		if (!GetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_OUT_2)) {
+			SetMemoryPathEnable(
+				Soc_Aud_Digital_Block_I2S_OUT_2, true);
+			Afe_Set_Reg(AFE_I2S_CON3, u32AudioI2S | 1,
+				    AFE_MASK_ALL);
+		} else {
+			SetMemoryPathEnable(
+				Soc_Aud_Digital_Block_I2S_OUT_2, true);
+		}
+
 		if (GetMemoryPathEnable(
 			    Soc_Aud_Digital_Block_I2S_OUT_DAC) == false) {
 			SetMemoryPathEnable(
