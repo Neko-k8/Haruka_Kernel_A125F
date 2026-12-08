@@ -9,7 +9,7 @@ export CROSS_COMPILE=aarch64-linux-gnu-
 rm -rf out
 make mrproper
 
-export OPT_FLAGS="-march=armv8-a+crypto+crc -mtune=cortex-a53 -fno-semantic-interposition -falign-functions=64 -pipe"
+export OPT_FLAGS="-march=armv8-a+crypto+crc -mtune=cortex-a53 -fno-semantic-interposition -pipe"
 
 export KCFLAGS="${OPT_FLAGS}"
 export KCPPFLAGS="${OPT_FLAGS}"

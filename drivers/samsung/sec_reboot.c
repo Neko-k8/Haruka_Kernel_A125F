@@ -67,7 +67,14 @@ static void sec_power_off(void)
 		ac_val.intval, usb_val.intval, wc_val.intval);
 
 	/* This is NOT upload case */
+#ifdef CONFIG_SEC_DEBUG
+	if (mboot_params_buffer)
+		LAST_RR_SET(is_upload, UPLOAD_MAGIC_NORMAL);
+	else
+		pr_err("%s: reboot reason buffer unavailable\n", __func__);
+#else
 	LAST_RR_SET(is_upload, UPLOAD_MAGIC_NORMAL);
+#endif
 	pr_emerg("%s: waiting for reboot\n", __func__);
 	__inner_flush_dcache_all();
 
@@ -91,6 +98,12 @@ static void sec_reboot(enum reboot_mode reboot_mode, const char *cmd)
 	local_irq_disable();
 	pr_emerg("%s (%d, %s)\n", __func__, reboot_mode, cmd ? cmd : "(null)");
 
+#ifdef CONFIG_SEC_DEBUG
+	if (!mboot_params_buffer) {
+		pr_err("%s: reboot reason buffer unavailable\n", __func__);
+		goto reboot_without_reason;
+	}
+#endif
 	/* LPM mode prevention */
 	LAST_RR_SET(is_power_reset, SEC_POWER_RESET);
 	LAST_RR_SET(power_reset_reason, SEC_RESET_REASON_UNKNOWN);
@@ -145,6 +158,9 @@ static void sec_reboot(enum reboot_mode reboot_mode, const char *cmd)
 	}
 	/* This is NOT upload case */
 	LAST_RR_SET(is_upload, UPLOAD_MAGIC_NORMAL);
+#ifdef CONFIG_SEC_DEBUG
+reboot_without_reason:
+#endif
 	pr_emerg("%s: waiting for reboot\n", __func__);
 
 	__inner_flush_dcache_all();

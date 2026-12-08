@@ -19,6 +19,7 @@
 #include <linux/proc_fs.h>
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
+#include <linux/io.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/uaccess.h>
@@ -118,7 +119,7 @@ static void __mt_update_gpufreqs_power_table(void);
 static void __mt_gpufreq_update_max_limited_idx(void);
 static unsigned int __mt_gpufreq_calculate_dds(unsigned int freq_khz,
 		enum g_post_divider_power_enum post_divider_power);
-static void __mt_gpufreq_setup_opp_power_table(int num);
+static int __mt_gpufreq_setup_opp_power_table(int num);
 static void __mt_gpufreq_calculate_springboard_opp_index(void);
 /* Store GPU status footprint in AEE */
 #ifdef CONFIG_MTK_AEE_IPANIC
@@ -2042,16 +2043,19 @@ static void __mt_gpufreq_kick_pbm(int enable)
 /*
  * (default) OPP table initialization
  */
-static void __mt_gpufreq_setup_opp_table(struct g_opp_table_info *freqs,
+static int __mt_gpufreq_setup_opp_table(struct g_opp_table_info *freqs,
 	int num)
 {
 	int i = 0;
+	int ret;
 
 	g_opp_table = kzalloc((num) * sizeof(*freqs), GFP_KERNEL);
 	g_opp_table_default = kzalloc((num) * sizeof(*freqs), GFP_KERNEL);
 
-	if (g_opp_table == NULL || g_opp_table_default == NULL)
-		return;
+	if (!g_opp_table || !g_opp_table_default) {
+		ret = -ENOMEM;
+		goto err;
+	}
 
 	for (i = 0; i < num; i++) {
 		g_opp_table[i].gpufreq_khz = freqs[i].gpufreq_khz;
@@ -2074,13 +2078,29 @@ static void __mt_gpufreq_setup_opp_table(struct g_opp_table_info *freqs,
 	g_max_limited_idx = 0;
 
 	__mt_gpufreq_calculate_springboard_opp_index();
-	__mt_gpufreq_setup_opp_power_table(num);
+	ret = __mt_gpufreq_setup_opp_power_table(num);
+	if (ret)
+		goto err;
+
+	return 0;
+
+err:
+	kfree(g_power_table);
+	g_power_table = NULL;
+	kfree(g_opp_table_default);
+	g_opp_table_default = NULL;
+	kfree(g_opp_table);
+	g_opp_table = NULL;
+	g_opp_idx_num = 0;
+	g_max_limited_idx = 0;
+	g_opp_springboard_idx = 0;
+	return ret;
 }
 
 /*
  * OPP power table initialization
  */
-static void __mt_gpufreq_setup_opp_power_table(int num)
+static int __mt_gpufreq_setup_opp_power_table(int num)
 {
 	int i = 0;
 	int temp = 0;
@@ -2088,8 +2108,8 @@ static void __mt_gpufreq_setup_opp_power_table(int num)
 	g_power_table = kzalloc((num) *
 		sizeof(struct mt_gpufreq_power_table_info), GFP_KERNEL);
 
-	if (g_power_table == NULL)
-		return;
+	if (!g_power_table)
+		return -ENOMEM;
 
 	temp = 40;
 #ifdef CONFIG_MTK_LEGACY_THERMAL
@@ -2119,6 +2139,8 @@ static void __mt_gpufreq_setup_opp_power_table(int num)
 #ifdef CONFIG_MTK_LEGACY_THERMAL
 	mtk_gpufreq_register(g_power_table, num);
 #endif /* CONFIG_MTK_LEGACY_THERMAL */
+
+	return 0;
 }
 
 /*
@@ -2167,13 +2189,13 @@ static void __mt_gpufreq_set_initial(void)
 static int __mt_gpufreq_pdrv_probe(struct platform_device *pdev)
 {
 	struct device_node *apmixed_node;
-	struct device_node *node;
 #ifdef CONFIG_MTK_DEVINFO
 	struct nvmem_cell *efuse_cell;
 	unsigned int *efuse_buf;
 	size_t efuse_len;
 #endif
 	int i;
+	int ret = -EINVAL;
 
 	GPUFREQ_UNREFERENCED(i);
 	GPUFREQ_UNREFERENCED(g_efuse_base);
@@ -2194,10 +2216,6 @@ static int __mt_gpufreq_pdrv_probe(struct platform_device *pdev)
 	/* Pause GPU DVFS for debug */
 	/* g_keep_opp_freq_state = true; */
 
-	node = of_find_matching_node(NULL, g_gpufreq_of_match);
-	if (!node)
-		gpufreq_perr("@%s: find GPU node failed\n", __func__);
-
 	g_clk = kzalloc(sizeof(struct g_clk_info), GFP_KERNEL);
 	if (g_clk == NULL)
 		return -ENOMEM;
@@ -2205,37 +2223,43 @@ static int __mt_gpufreq_pdrv_probe(struct platform_device *pdev)
 	g_clk->clk_mux = devm_clk_get(&pdev->dev, "clk_mux");
 	if (IS_ERR(g_clk->clk_mux)) {
 		gpufreq_perr("@%s: cannot get clk_mux\n", __func__);
-		return PTR_ERR(g_clk->clk_mux);
+		ret = PTR_ERR(g_clk->clk_mux);
+		goto err_free_clk;
 	}
 
 	g_clk->clk_main_parent = devm_clk_get(&pdev->dev, "clk_main_parent");
 	if (IS_ERR(g_clk->clk_main_parent)) {
 		gpufreq_perr("@%s: cannot get clk_main_parent\n", __func__);
-		return PTR_ERR(g_clk->clk_main_parent);
+		ret = PTR_ERR(g_clk->clk_main_parent);
+		goto err_free_clk;
 	}
 
 	g_clk->clk_sub_parent = devm_clk_get(&pdev->dev, "clk_sub_parent");
 	if (IS_ERR(g_clk->clk_sub_parent)) {
 		gpufreq_perr("@%s: cannot get clk_sub_parent\n", __func__);
-		return PTR_ERR(g_clk->clk_sub_parent);
+		ret = PTR_ERR(g_clk->clk_sub_parent);
+		goto err_free_clk;
 	}
 
 	g_clk->mtcmos_mfg_async = devm_clk_get(&pdev->dev, "mtcmos_mfg_async");
 	if (IS_ERR(g_clk->mtcmos_mfg_async)) {
 		gpufreq_perr("@%s: cannot get mtcmos_mfg_async\n", __func__);
-		return PTR_ERR(g_clk->mtcmos_mfg_async);
+		ret = PTR_ERR(g_clk->mtcmos_mfg_async);
+		goto err_free_clk;
 	}
 
 	g_clk->mtcmos_mfg = devm_clk_get(&pdev->dev, "mtcmos_mfg");
 	if (IS_ERR(g_clk->mtcmos_mfg)) {
 		gpufreq_perr("@%s: cannot get mtcmos_mfg\n", __func__);
-		return PTR_ERR(g_clk->mtcmos_mfg);
+		ret = PTR_ERR(g_clk->mtcmos_mfg);
+		goto err_free_clk;
 	}
 
 	g_clk->mtcmos_mfg_core0 = devm_clk_get(&pdev->dev, "mtcmos_mfg_core0");
 	if (IS_ERR(g_clk->mtcmos_mfg_core0)) {
 		gpufreq_perr("@%s: cannot get mtcmos_mfg_core0\n", __func__);
-		return PTR_ERR(g_clk->mtcmos_mfg_core0);
+		ret = PTR_ERR(g_clk->mtcmos_mfg_core0);
+		goto err_free_clk;
 	}
 
 	gpufreq_pr_info("@%s: clk_mux is at 0x%p\n",
@@ -2262,14 +2286,16 @@ static int __mt_gpufreq_pdrv_probe(struct platform_device *pdev)
 	efuse_cell = nvmem_cell_get(&pdev->dev, "efuse_segment_cell");
 	if (IS_ERR(efuse_cell)) {
 		gpufreq_perr("@%s: cannot get efuse_cell\n", __func__);
-		return PTR_ERR(efuse_cell);
+		ret = PTR_ERR(efuse_cell);
+		goto err_free_clk;
 	}
 
 	efuse_buf = (unsigned int *)nvmem_cell_read(efuse_cell, &efuse_len);
 	nvmem_cell_put(efuse_cell);
 	if (IS_ERR(efuse_buf)) {
 		gpufreq_perr("@%s: cannot get efuse_buf\n", __func__);
-		return PTR_ERR(efuse_buf);
+		ret = PTR_ERR(efuse_buf);
+		goto err_free_clk;
 	}
 
 	g_efuse_id = *efuse_buf;
@@ -2301,8 +2327,10 @@ static int __mt_gpufreq_pdrv_probe(struct platform_device *pdev)
 
 	/* alloc PMIC regulator */
 	g_pmic = kzalloc(sizeof(struct g_pmic_info), GFP_KERNEL);
-	if (g_pmic == NULL)
-		return -ENOMEM;
+	if (g_pmic == NULL) {
+		ret = -ENOMEM;
+		goto err_free_clk;
+	}
 
 	mtk_pm_qos_add_request(&g_pmic->mtk_pm_vgpu,
 	MTK_PM_QOS_VCORE_OPP, VCORE_OPP_0);
@@ -2310,7 +2338,8 @@ static int __mt_gpufreq_pdrv_probe(struct platform_device *pdev)
 	g_pmic->reg_vcore = devm_regulator_get_optional(&pdev->dev, "vcore");
 	if (IS_ERR(g_pmic->reg_vcore)) {
 		gpufreq_perr("@%s: cannot get VCORE\n", __func__);
-		return PTR_ERR(g_pmic->reg_vcore);
+		ret = PTR_ERR(g_pmic->reg_vcore);
+		goto err_free_pmic;
 	}
 
 #ifdef CONFIG_MTK_STATIC_POWER
@@ -2318,28 +2347,48 @@ static int __mt_gpufreq_pdrv_probe(struct platform_device *pdev)
 	mt_spower_init();
 #endif /* CONFIG_MTK_STATIC_POWER */
 
+	/* init APMIXED base address */
+	apmixed_node = of_find_compatible_node(NULL, NULL,
+					"mediatek,mt6765-apmixedsys");
+	if (!apmixed_node) {
+		gpufreq_perr("@%s: APMIXED node not found\n", __func__);
+		ret = -ENODEV;
+		goto err_free_pmic;
+	}
+
+	g_apmixed_base = of_iomap(apmixed_node, 0);
+	of_node_put(apmixed_node);
+	if (!g_apmixed_base) {
+		gpufreq_perr("@%s: APMIXED iomap failed\n", __func__);
+		ret = -ENOENT;
+		goto err_free_pmic;
+	}
+
 	/* setup OPP table by device ID */
 	if (g_segment_id == MT6762M_SEGMENT) {
-		__mt_gpufreq_setup_opp_table(g_opp_table_segment1,
+		ret = __mt_gpufreq_setup_opp_table(g_opp_table_segment1,
 			ARRAY_SIZE(g_opp_table_segment1));
 		g_fixed_vsram_volt_idx = 0;
 	} else if (g_segment_id == MT6762_SEGMENT) {
-		__mt_gpufreq_setup_opp_table(g_opp_table_segment2,
+		ret = __mt_gpufreq_setup_opp_table(g_opp_table_segment2,
 			ARRAY_SIZE(g_opp_table_segment2));
 		g_fixed_vsram_volt_idx = 2;
 	} else if (g_segment_id == MT6765_SEGMENT) {
-		__mt_gpufreq_setup_opp_table(g_opp_table_segment3,
+		ret = __mt_gpufreq_setup_opp_table(g_opp_table_segment3,
 			ARRAY_SIZE(g_opp_table_segment3));
 		g_fixed_vsram_volt_idx = 2;
 	} else if (g_segment_id == MT6765T_SEGMENT) {
-		__mt_gpufreq_setup_opp_table(g_opp_table_segment4,
+		ret = __mt_gpufreq_setup_opp_table(g_opp_table_segment4,
 			ARRAY_SIZE(g_opp_table_segment4));
 		g_fixed_vsram_volt_idx = 2;
 	} else if (g_segment_id == MT6762D_SEGMENT) {
-		__mt_gpufreq_setup_opp_table(g_opp_table_segment5,
+		ret = __mt_gpufreq_setup_opp_table(g_opp_table_segment5,
 			ARRAY_SIZE(g_opp_table_segment5));
 		g_fixed_vsram_volt_idx = 2;
 	}
+
+	if (ret)
+		goto err_unmap_apmixed;
 
 	/*
 	 * gpufreq_pr_info("@%s: VGPU is enabled = %d (%d mV),"
@@ -2351,15 +2400,6 @@ static int __mt_gpufreq_pdrv_probe(struct platform_device *pdev)
 	 */
 
 	g_volt_enable_state = true;
-
-	/* init APMIXED base address */
-	apmixed_node = of_find_compatible_node(NULL, NULL,
-					"mediatek,mt6765-apmixedsys");
-	g_apmixed_base = of_iomap(apmixed_node, 0);
-	if (!g_apmixed_base) {
-		gpufreq_perr("@%s: APMIXED iomap failed", __func__);
-		return -ENOENT;
-	}
 
 	/* setup initial frequency */
 	__mt_gpufreq_set_initial();
@@ -2431,6 +2471,18 @@ static int __mt_gpufreq_pdrv_probe(struct platform_device *pdev)
 #endif
 
 	return 0;
+
+err_unmap_apmixed:
+	iounmap(g_apmixed_base);
+	g_apmixed_base = NULL;
+err_free_pmic:
+	mtk_pm_qos_remove_request(&g_pmic->mtk_pm_vgpu);
+	kfree(g_pmic);
+	g_pmic = NULL;
+err_free_clk:
+	kfree(g_clk);
+	g_clk = NULL;
+	return ret;
 }
 
 /*
@@ -2448,7 +2500,8 @@ static int __init __mt_gpufreq_init(void)
 	gpufreq_pr_info("@%s: start to initialize gpufreq driver\n", __func__);
 
 #ifdef CONFIG_PROC_FS
-	if (__mt_gpufreq_create_procfs())
+	ret = __mt_gpufreq_create_procfs();
+	if (ret)
 		goto out;
 #endif /* CONFIG_PROC_FS */
 

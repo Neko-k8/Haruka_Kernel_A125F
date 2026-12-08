@@ -319,10 +319,18 @@ static int __init pvr_init(void)
 		return err;
 
 	err = platform_driver_register(&pvr_platform_driver);
-	if (err)
+	if (err) {
+		PVRSRVDriverDeinit();
 		return err;
+	}
 
-	return pvr_devices_register();
+	err = pvr_devices_register();
+	if (err) {
+		platform_driver_unregister(&pvr_platform_driver);
+		PVRSRVDriverDeinit();
+	}
+
+	return err;
 }
 
 static void __exit pvr_exit(void)

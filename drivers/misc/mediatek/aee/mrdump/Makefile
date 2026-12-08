@@ -20,8 +20,14 @@ subdir-ccflags-y += -Idrivers/misc/mediatek/mtprof/
 ccflags-y += -DTEXT_OFFSET=$(TEXT_OFFSET)
 obj-$(CONFIG_MTK_AEE_IPANIC)	+= mrdump.o
 
-mrdump-y := \
-	mboot_params.o \
+# Keep reboot-reason SRAM support independent from the full dump feature.
+ifeq ($(CONFIG_SEC_REBOOT)$(CONFIG_SEC_DEBUG),yy)
+obj-y += mboot_params.o
+else
+mrdump-y += mboot_params.o
+endif
+
+mrdump-y += \
 	mrdump_control.o \
 	mrdump_hw.o \
 	mrdump_full.o \

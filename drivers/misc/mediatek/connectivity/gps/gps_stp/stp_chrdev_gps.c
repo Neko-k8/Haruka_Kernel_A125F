@@ -1536,6 +1536,7 @@ error:
 		cdev_del(&GPS2_cdev);
 #endif
 #endif
+#if defined(MTK_GENERIC_HAL) || defined(CONFIG_GPSL5_SUPPORT)
 	if (gps2_region_registered) {
 #ifdef MTK_GENERIC_HAL
 		unregister_chrdev_region(dev2, GPS2_devs);
@@ -1545,6 +1546,7 @@ error:
 #endif
 #endif
 	}
+#endif
 	if (gps_region_registered)
 		unregister_chrdev_region(dev, GPS_devs);
 	if (gps_wake_lock_ptr) {

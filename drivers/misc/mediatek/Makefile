@@ -40,7 +40,12 @@ obj-${CONFIG_MTK_ICE_DEBUG} += ice_debug/
 obj-$(CONFIG_MTK_TINYSYS_SSPM_SUPPORT) += sspm/
 obj-$(CONFIG_MTK_SPMTWAM) += twam/
 obj-$(CONFIG_MTK_DVFSRC) += dvfsrc/
+# sec_reboot still needs the reboot-reason SRAM support when AEE is disabled.
+ifeq ($(CONFIG_SEC_REBOOT)$(CONFIG_SEC_DEBUG),yy)
+obj-y += aee/
+else
 obj-$(CONFIG_MTK_AEE_FEATURE) += aee/
+endif
 obj-$(CONFIG_MTK_CLK_BUFFER) += clkbuf/
 obj-$(CONFIG_MTK_QOS_FRAMEWORK) += qos/
 obj-$(CONFIG_MTK_CM_MGR) += cm_mgr/

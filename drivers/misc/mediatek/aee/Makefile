@@ -31,5 +31,9 @@ subdir-ccflags-y += -I$(srctree)/drivers/staging/android/ion
 endif
 
 obj-$(CONFIG_MTK_AEE_FEATURE)	+= aed/
+ifeq ($(CONFIG_SEC_REBOOT)$(CONFIG_SEC_DEBUG),yy)
+obj-y				+= mrdump/
+else
 obj-$(CONFIG_MTK_AEE_FEATURE)	+= mrdump/
+endif
 

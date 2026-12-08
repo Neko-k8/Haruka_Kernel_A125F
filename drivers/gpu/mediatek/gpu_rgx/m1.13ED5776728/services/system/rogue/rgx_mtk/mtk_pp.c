@@ -5,6 +5,7 @@
 
 #if defined(MTK_DEBUG_PROC_PRINT)
 
+#include <linux/errno.h>
 #include <linux/version.h>
 #include <linux/sched.h>
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0))
@@ -32,6 +33,7 @@
 static struct MTK_PROC_PRINT_DATA *g_MTKPPdata[MTKPP_ID_SIZE];
 
 static int g_init_done;
+static bool g_proc_created;
 
 #if defined(ENABLE_AEE_WHEN_LOCKUP)
 
@@ -113,6 +115,8 @@ static void MTKPP_PrintQueueBuffer(struct MTK_PROC_PRINT_DATA *data,
 			args);
 	if (len < 0) {
 		pr_debug("[PVR_K ] vsnprintf failed");
+		va_end(args);
+		MTKPP_UnLock(data);
 		return;
 	}
 	va_end(args);
@@ -156,6 +160,8 @@ static void MTKPP_PrintQueueBuffer2(struct MTK_PROC_PRINT_DATA *data,
 			args);
 	if (len < 0) {
 		pr_debug("[PVR_K ] vsnprintf failed");
+		va_end(args);
+		MTKPP_UnLock(data);
 		return;
 	}
 	va_end(args);
@@ -199,6 +205,8 @@ static void MTKPP_PrintRingBuffer(struct MTK_PROC_PRINT_DATA *data,
 			args);
 	if (len < 0) {
 		pr_debug("[PVR_K ] vsnprintf failed");
+		va_end(args);
+		MTKPP_UnLock(data);
 		return;
 	}
 	va_end(args);
@@ -256,18 +264,21 @@ err_out:
 
 static void MTKPP_FreeStruct(struct MTK_PROC_PRINT_DATA **data)
 {
+	if (!*data)
+		return;
+
 	vfree(*data);
 	*data = NULL;
 }
 
-static void MTKPP_AllocData(struct MTK_PROC_PRINT_DATA *data,
+static int MTKPP_AllocData(struct MTK_PROC_PRINT_DATA *data,
 			    int data_size, int line_size)
 {
 	void *buf;
 
 	buf = vmalloc(sizeof(char) * data_size + sizeof(char *) * line_size);
 	if (buf == NULL)
-		return;
+		return -ENOMEM;
 
 	MTKPP_Lock(data);
 
@@ -278,18 +289,19 @@ static void MTKPP_AllocData(struct MTK_PROC_PRINT_DATA *data,
 	data->line = buf + sizeof(char) * data_size;
 
 	MTKPP_UnLock(data);
+	return 0;
 }
 
 static void MTKPP_FreeData(struct MTK_PROC_PRINT_DATA *data)
 {
 	void *buf;
 
+	if (!data)
+		return;
+
 	MTKPP_Lock(data);
 
 	buf = data->data;
-
-	vfree(buf);
-
 	data->line = NULL;
 	data->data = NULL;
 	data->data_array_size = 0;
@@ -298,6 +310,7 @@ static void MTKPP_FreeData(struct MTK_PROC_PRINT_DATA *data)
 	data->current_line = 0;
 
 	MTKPP_UnLock(data);
+	vfree(buf);
 }
 
 static void MTKPP_CleanData(struct MTK_PROC_PRINT_DATA *data)
@@ -430,6 +443,7 @@ int g_use_id;
 void MTKPP_Init(void)
 {
 	int i;
+	int ret;
 	struct {
 		enum MTKPP_ID uid;
 		enum MTKPP_BUFFERTYPE type;
@@ -446,7 +460,7 @@ void MTKPP_Init(void)
 
 	for (i = 0; i < MTKPP_ID_SIZE; ++i) {
 		if (i != MTKPP_TABLE[i].uid) {
-			pr_debug("[PVR_K ] %s: index(%d) != tabel_uid(%d)",
+			pr_err("[PVR_K ] %s: index(%d) != table_uid(%d)\n",
 					__func__, i, MTKPP_TABLE[i].uid);
 			goto err_out;
 		}
@@ -454,20 +468,28 @@ void MTKPP_Init(void)
 		g_MTKPPdata[i] = MTKPP_AllocStruct(MTKPP_TABLE[i].type);
 
 		if (g_MTKPPdata[i] == NULL) {
-			pr_debug("[PVR_K ] %s: alloc struct fail: flags = %d",
+			pr_err("[PVR_K ] %s: alloc struct failed: flags = %d\n",
 					__func__, MTKPP_TABLE[i].type);
 			goto err_out;
 		}
 
 		if (MTKPP_TABLE[i].data_size > 0) {
-			MTKPP_AllocData(g_MTKPPdata[i],
+			ret = MTKPP_AllocData(g_MTKPPdata[i],
 					MTKPP_TABLE[i].data_size,
 					MTKPP_TABLE[i].line_size);
+			if (ret) {
+				pr_err("[PVR_K ] %s: alloc buffer failed: %d\n",
+					__func__, ret);
+				goto err_out;
+			}
 			MTKPP_CleanData(g_MTKPPdata[i]);
 		}
 	}
 
-	proc_create("gpulog", 0664, NULL, &g_MTKPP_proc_ops);
+	if (proc_create("gpulog", 0664, NULL, &g_MTKPP_proc_ops))
+		g_proc_created = true;
+	else
+		pr_err("[PVR_K ] %s: create /proc/gpulog failed\n", __func__);
 
 #if defined(ENABLE_AEE_WHEN_LOCKUP)
 	g_MTKPP_workqueue.psWorkQueue =
@@ -477,23 +499,30 @@ void MTKPP_Init(void)
 
 	g_use_id = MTKPP_ID_FW;
 	g_init_done = 1;
+	return;
 
 err_out:
-	return;
+	g_init_done = 0;
+	for (i = MTKPP_ID_SIZE - 1; i >= 0; --i) {
+		MTKPP_FreeData(g_MTKPPdata[i]);
+		MTKPP_FreeStruct(&g_MTKPPdata[i]);
+	}
 }
 
 void MTKPP_Deinit(void)
 {
 	int i;
 
-	remove_proc_entry("gpulog", NULL);
+	g_init_done = 0;
+	if (g_proc_created) {
+		remove_proc_entry("gpulog", NULL);
+		g_proc_created = false;
+	}
 
 	for (i = (MTKPP_ID_SIZE - 1); i >= 0; --i) {
 		MTKPP_FreeData(g_MTKPPdata[i]);
 		MTKPP_FreeStruct(&g_MTKPPdata[i]);
 	}
-
-	g_init_done = 0;
 }
 
 struct MTK_PROC_PRINT_DATA *MTKPP_GetData(enum MTKPP_ID id)

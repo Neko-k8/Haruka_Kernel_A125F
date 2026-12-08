@@ -309,6 +309,12 @@ static int MTKInitHWAPM(void)
 	if (!g_pvRegsKM)
 		g_pvRegsKM = OSMapPhysToLin(gsRegsPBase, 0x1000, 0);
 
+	if (!g_pvRegsKM) {
+		PVR_DPF((PVR_DBG_ERROR, "%s: failed to map GPU registers",
+			__func__));
+		return PVRSRV_ERROR_INIT_FAILURE;
+	}
+
 	if (gpu_debug_enable) {
 		PVR_DPF((PVR_DBG_ERROR, "g_pvRegsKM = 0x%p", g_pvRegsKM));
 		PVR_DPF((PVR_DBG_ERROR, "LV0 *g_pvRegsKM = 0x%x",
@@ -891,11 +897,19 @@ PVRSRV_ERROR MTKDevPostPowerState(IMG_HANDLE hSysData,
 	PVRSRV_DEV_POWER_STATE eCurrentPowerState,
 	IMG_BOOL bForced)
 {
+#if defined(MTK_USE_HW_APM)
+	PVRSRV_ERROR eError;
+#endif
+
 	if (eCurrentPowerState == PVRSRV_DEV_POWER_STATE_OFF &&
 		eNewPowerState == PVRSRV_DEV_POWER_STATE_ON) {
 		MTKEnableMfgClock(bForced);
 #if defined(MTK_USE_HW_APM)
-		MTKInitHWAPM();
+		eError = MTKInitHWAPM();
+		if (eError != PVRSRV_OK) {
+			MTKDisableMfgClock(IMG_TRUE);
+			return eError;
+		}
 #endif
 #ifndef ENABLE_COMMON_DVFS
 		if (g_hDVFSTimer && g_bDeviceInit) {
@@ -1342,11 +1356,25 @@ void MTKMFGSystemDeInit(void)
 		g_pvRegsKM = NULL;
 	}
 #endif
+
+#if !defined(CONFIG_MTK_ENABLE_GMO)
+	if (_mtk_ged_log) {
+		ged_log_buf_free(_mtk_ged_log);
+		_mtk_ged_log = 0;
+	}
+#endif
 }
 
 
 int MTKRGXDeviceInit(PVRSRV_DEVICE_CONFIG *psDevConfig)
 {
+#if defined(MTK_USE_HW_APM)
+	int err;
+#endif
+
+	if (!psDevConfig)
+		return PVRSRV_ERROR_INIT_FAILURE;
+
 #if !defined(CONFIG_MTK_ENABLE_GMO)
 	_mtk_ged_log = ged_log_buf_alloc(64, 64 * 32,
 			GED_LOG_BUF_TYPE_RINGBUFFER, "PowerLog", "ppL");
@@ -1363,16 +1391,23 @@ int MTKRGXDeviceInit(PVRSRV_DEVICE_CONFIG *psDevConfig)
 	/* Enable CG & mtcmos */
 	MTKEnableMfgClock(IMG_TRUE);
 #endif
-	if (psDevConfig && (!g_pvRegsKM)) {
+	if (!g_pvRegsKM) {
 		gsRegsPBase = psDevConfig->sRegsCpuPBase;
 		gsRegsPBase.uiAddr += 0xffe000;
 #if defined(MTK_USE_HW_APM)
-		MTKInitHWAPM();
+		err = MTKInitHWAPM();
+		if (err != PVRSRV_OK) {
+			MTKDisableMfgClock(IMG_TRUE);
+#if !defined(CONFIG_MTK_ENABLE_GMO)
+			if (_mtk_ged_log) {
+				ged_log_buf_free(_mtk_ged_log);
+				_mtk_ged_log = 0;
+			}
 #endif
-	} else
-		PVR_DPF((PVR_DBG_ERROR,
-		"psDevConfig = 0x%p, g_pvRegsKM = 0x%p",
-		psDevConfig, g_pvRegsKM));
+			return err;
+		}
+#endif
+	}
 
 	/* 1.5+DDK support multiple user to query GPU utilization */
 	/* Need Init here */

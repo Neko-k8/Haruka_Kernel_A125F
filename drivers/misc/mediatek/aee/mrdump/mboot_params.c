@@ -10,6 +10,7 @@
 #include <linux/fs.h>
 #include <linux/init.h>
 #include <linux/io.h>
+#include <linux/kernel.h>
 #include <linux/kthread.h>
 #include <linux/mm.h>
 #include <linux/module.h>
@@ -439,6 +440,7 @@ EXPORT_SYMBOL(aee_sram_printk);
 
 int aee_is_enable(void)
 {
+#ifdef CONFIG_MTK_AEE_FEATURE
 	struct device_node *node;
 	const char *aee_enable;
 	int ret = 0;
@@ -457,6 +459,9 @@ int aee_is_enable(void)
 	}
 
 	return ret;
+#else
+	return 0;
+#endif
 }
 EXPORT_SYMBOL(aee_is_enable);
 
@@ -485,6 +490,7 @@ static int mboot_params_check_header(struct mboot_params_buffer *buffer)
 
 static void aee_rr_show_in_log(void)
 {
+#ifdef CONFIG_MTK_AEE_FEATURE
 	if (mboot_params_check_header(mboot_params_old))
 		pr_notice("mboot_params: no valid data\n");
 	else {
@@ -503,15 +509,21 @@ static void aee_rr_show_in_log(void)
 		pr_notice("mboot_params: last init function: 0x%lx\n",
 				LAST_RRR_VAL(last_init_func));
 	}
+#endif
 }
 
 static int __init mboot_params_save_old(struct mboot_params_buffer *buffer,
 		size_t buffer_size)
 {
+#ifdef CONFIG_MTK_AEE_FEATURE
 	mboot_params_old = kmalloc(buffer_size, GFP_KERNEL);
 	if (!mboot_params_old)
 		return -1;
 	memcpy(mboot_params_old, buffer, buffer_size);
+#else
+	(void)buffer;
+	(void)buffer_size;
+#endif
 	aee_rr_show_in_log();
 	return 0;
 }
@@ -542,8 +554,10 @@ static int __init mboot_params_init(struct mboot_params_buffer *buffer,
 	memset_io((void *)buffer + buffer->off_linux, 0,
 			buffer_size - buffer->off_linux);
 	mboot_params_init_desc(buffer->off_linux);
+#ifdef CONFIG_MTK_AEE_FEATURE
 #ifndef CONFIG_PSTORE
 	register_console(&mboot_params);
+#endif
 #endif
 #ifdef CONFIG_SEC_DEBUG
 	/* Initialize flags */
@@ -556,9 +570,11 @@ static int __init mboot_params_init(struct mboot_params_buffer *buffer,
 #endif
 
 	mboot_params_init_val();
+#ifdef CONFIG_MTK_AEE_FEATURE
 	mbootlog_buf = kzalloc(SZ_128K, GFP_KERNEL);
 	if (!mbootlog_buf)
 		pr_notice("mboot_params: mbootlog_buf(SYS_LAST_KMSG) invalid");
+#endif
 	mboot_params_init_done = 1;
 	return 0;
 }
@@ -656,7 +672,9 @@ static void mboot_params_parse_memory_info(struct mem_desc_t *sram,
 		mini_size = memory_info->mrdump_mini_header_size;
 
 		if (magic1 == MEM_MAGIC1 && magic2 == MEM_MAGIC2) {
+#if !defined(CONFIG_SEC_REBOOT) || defined(CONFIG_MTK_AEE_IPANIC)
 			mrdump_mini_set_addr_size(mini_addr, mini_size);
+#endif
 			pr_notice("mboot_params: [DT] 0x%x@0x%x\n",
 					mini_size, mini_addr);
 			memcpy(p_memory_info, memory_info,
@@ -3324,7 +3342,6 @@ last_rr_show_t aee_rr_last_xxx[] = {
 	aee_rr_show_suspend_debug_flag
 };
 
-#define array_size(x) (sizeof(x) / sizeof((x)[0]))
 int aee_rr_reboot_reason_show(struct seq_file *m, void *v)
 {
 	int i, cpu;
@@ -3334,16 +3351,16 @@ int aee_rr_reboot_reason_show(struct seq_file *m, void *v)
 		seq_printf(m, "%s, old status is %u.\n", mboot_params_clear ?
 				"Clear" : "Not Clear", old_wdt_status);
 		seq_puts(m, "Only try to dump last_XXX.\n");
-		for (i = 0; i < array_size(aee_rr_last_xxx); i++)
+		for (i = 0; i < ARRAY_SIZE(aee_rr_last_xxx); i++)
 			aee_rr_last_xxx[i] (m);
 		return 0;
 	}
-	for (i = 0; i < array_size(aee_rr_show); i++)
+	for (i = 0; i < ARRAY_SIZE(aee_rr_show); i++)
 		aee_rr_show[i] (m);
 
 	for (cpu = 0; cpu < num_possible_cpus(); cpu++) {
 		seq_printf(m, "CPU %d\n", cpu);
-		for (i = 0; i < array_size(aee_rr_show_cpu); i++)
+		for (i = 0; i < ARRAY_SIZE(aee_rr_show_cpu); i++)
 			aee_rr_show_cpu[i] (m, cpu);
 	}
 	return 0;
