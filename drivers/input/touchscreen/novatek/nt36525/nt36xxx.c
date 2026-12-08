@@ -1080,21 +1080,28 @@ static int pinctrl_configure(struct nvt_ts_data *ts, bool enable)
 
 	input_info(true, &ts->client->dev, "%s: %s\n", __func__, enable ? "ACTIVE" : "SUSPEND");
 
-	if (enable) {
-		state = pinctrl_lookup_state(ts->platdata->pinctrl, "on_state");
-		if (IS_ERR(ts->platdata->pinctrl))
-			input_info(true, &ts->client->dev, "%s: could not get active pinstate\n", __func__);
-	} else {
-		state = pinctrl_lookup_state(ts->platdata->pinctrl, "off_state");
-		if (IS_ERR(ts->platdata->pinctrl))
-			input_info(true, &ts->client->dev, "%s: could not get suspend pinstate\n", __func__);
+	if (IS_ERR_OR_NULL(ts->platdata->pinctrl)) {
+		input_info(true, &ts->client->dev, "%s: pinctrl is unavailable\n", __func__);
+		return 0;
 	}
 
-	if (!IS_ERR_OR_NULL(state)) {
-		ret = pinctrl_select_state(ts->platdata->pinctrl, state);
-		if (ret < 0)
-			input_err(true, &ts->client->dev, "%s: could not control pinstate\n", __func__);
+	if (enable) {
+		state = pinctrl_lookup_state(ts->platdata->pinctrl, "on_state");
+	} else {
+		state = pinctrl_lookup_state(ts->platdata->pinctrl, "off_state");
 	}
+
+	if (IS_ERR(state)) {
+		ret = PTR_ERR(state);
+		input_err(true, &ts->client->dev, "%s: could not find pinstate (%d)\n",
+				__func__, ret);
+		return ret;
+	}
+
+	ret = pinctrl_select_state(ts->platdata->pinctrl, state);
+	if (ret < 0)
+		input_err(true, &ts->client->dev, "%s: could not control pinstate (%d)\n",
+				__func__, ret);
 
 	return ret;
 }
@@ -1160,7 +1167,7 @@ static int nvt_parse_dt(struct device *dev)
 		ret = of_property_read_u32(np, "novatek,lcdtype", &dt_lcdtype);
 		if (ret < 0) {
 			input_err(true, dev, "%s: failed to read novatek,lcdtype\n", __func__);
-
+			return ret;
 		} else {
 			input_info(true, dev, "%s: fw_name_cnt(1), ap lcdtype=0x%06X & dt lcdtype=0x%06X\n",
 								__func__, lcdtype, dt_lcdtype);
@@ -1206,7 +1213,12 @@ static int nvt_parse_dt(struct device *dev)
 			input_err(true, dev, "%s: abnormal lcdtype & fw name count, fw_sel_idx(%d)\n", __func__, fw_sel_idx);
 			return -EINVAL;
 		}
-		of_property_read_u32_index(np, "novatek,lcdtype", fw_sel_idx, &dt_lcdtype);
+		ret = of_property_read_u32_index(np, "novatek,lcdtype", fw_sel_idx, &dt_lcdtype);
+		if (ret < 0) {
+			input_err(true, dev, "%s: failed to read novatek,lcdtype[%d]\n",
+					__func__, fw_sel_idx);
+			return ret;
+		}
 		input_info(true, dev, "%s: lcd id(%d), ap lcdtype=0x%06X & dt lcdtype=0x%06X\n",
 						__func__, fw_sel_idx, lcdtype, dt_lcdtype);
 
@@ -1359,27 +1371,57 @@ static int nvt_parse_dt(struct device *dev)
 
 static int nvt_regulator_init(struct nvt_ts_data *ts)
 {
+	int ret;
+
 	ts->regulator_vdd = regulator_get(NULL, ts->platdata->regulator_lcd_vdd);
 	if (IS_ERR(ts->regulator_vdd)) {
+		ret = PTR_ERR(ts->regulator_vdd);
 		input_err(true, &ts->client->dev, "%s: Failed to get %s regulator.\n",
 			 __func__, "vdd_ldo28");
-		return PTR_ERR(ts->regulator_vdd);
+		goto err;
 	}
 
 	ts->regulator_lcd_reset = regulator_get(NULL, ts->platdata->regulator_lcd_reset);
 	if (IS_ERR(ts->regulator_lcd_reset)) {
+		ret = PTR_ERR(ts->regulator_lcd_reset);
 		input_err(true, &ts->client->dev, "%s: Failed to get %s regulator.\n",
 			 __func__, "gpio_lcd_rst");
-		return PTR_ERR(ts->regulator_lcd_reset);
+		goto err;
 	}
 
 	ts->regulator_lcd_bl_en = regulator_get(NULL, ts->platdata->regulator_lcd_bl);
 	if (IS_ERR(ts->regulator_lcd_bl_en)) {
+		ret = PTR_ERR(ts->regulator_lcd_bl_en);
 		input_err(true, &ts->client->dev, "%s: Failed to get %s regulator.\n",
 			 __func__, "gpio_lcd_bl_en");
-		return PTR_ERR(ts->regulator_lcd_bl_en);
+		goto err;
 	}
 	return 0;
+
+err:
+	if (!IS_ERR_OR_NULL(ts->regulator_lcd_bl_en))
+		regulator_put(ts->regulator_lcd_bl_en);
+	if (!IS_ERR_OR_NULL(ts->regulator_lcd_reset))
+		regulator_put(ts->regulator_lcd_reset);
+	if (!IS_ERR_OR_NULL(ts->regulator_vdd))
+		regulator_put(ts->regulator_vdd);
+	ts->regulator_lcd_bl_en = NULL;
+	ts->regulator_lcd_reset = NULL;
+	ts->regulator_vdd = NULL;
+	return ret;
+}
+
+static void nvt_regulator_deinit(struct nvt_ts_data *ts)
+{
+	if (!IS_ERR_OR_NULL(ts->regulator_lcd_bl_en))
+		regulator_put(ts->regulator_lcd_bl_en);
+	if (!IS_ERR_OR_NULL(ts->regulator_lcd_reset))
+		regulator_put(ts->regulator_lcd_reset);
+	if (!IS_ERR_OR_NULL(ts->regulator_vdd))
+		regulator_put(ts->regulator_vdd);
+	ts->regulator_lcd_bl_en = NULL;
+	ts->regulator_lcd_reset = NULL;
+	ts->regulator_vdd = NULL;
 }
 
 /*******************************************************
@@ -1613,9 +1655,8 @@ static void nvt_ts_print_coord(struct nvt_ts_data *ts)
 	char location[NVT_TS_LOCATION_DETECT_SIZE] = { 0, };
 
 	for (i = 0; i < TOUCH_MAX_FINGER_NUM; i++) {
-		location_detect(ts, location, ts->coords[i].x, ts->coords[i].y);
-
 		if (ts->coords[i].press && !ts->coords[i].p_press) {
+			location_detect(ts, location, ts->coords[i].x, ts->coords[i].y);
 			ts->touch_count++;
 //			ts->all_finger_count++;
 
@@ -1638,6 +1679,7 @@ static void nvt_ts_print_coord(struct nvt_ts_data *ts)
 			ts->coords[i].move_count = 0;
 
 		} else if (!ts->coords[i].press && ts->coords[i].p_press) {
+			location_detect(ts, location, ts->coords[i].x, ts->coords[i].y);
 			ts->touch_count--;
 
 //			if (!ts->touch_count)
@@ -2082,6 +2124,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 		input_err(true, &client->dev,"failed to allocated memory for nvt ts data\n");
 		return -ENOMEM;
 	}
+	ts->client = client;
 
 	ts->xbuf = (uint8_t *)kzalloc((NVT_TRANSFER_LEN+1+DUMMY_BYTES), GFP_KERNEL);
 	if(ts->xbuf == NULL) {
@@ -2101,9 +2144,11 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 		platdata = devm_kzalloc(&client->dev,sizeof(struct nvt_ts_platdata), GFP_KERNEL);
 		if (!platdata) {
 			input_err(true, &client->dev, "%s: Failed to allocate platform data\n", __func__);
+			ret = -ENOMEM;
 			goto err_alloc_platdata_failed;
 		}
 
+		ts->platdata = platdata;
 		client->dev.platform_data = platdata;
 		ret = nvt_parse_dt(&client->dev);
 		if (ret < 0) {
@@ -2111,6 +2156,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 			goto err_parse_dt_failed;
 		}
 	} else {
+		ret = -EINVAL;
 		goto err_parse_dt_failed;
 	}
 
@@ -2121,8 +2167,6 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 		goto err_gpio_config_failed;
 	}
 
-	ts->client = client;
-	ts->platdata = platdata;
 	spi_set_drvdata(client, ts);
 	
 	ts->platdata->pinctrl = devm_pinctrl_get(&client->dev);
@@ -2131,13 +2175,18 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	
 	pinctrl_configure(ts, true);
 
-	nvt_regulator_init(ts);
+	ret = nvt_regulator_init(ts);
+	if (ret) {
+		input_err(true, &client->dev, "%s: regulator initialization failed (%d)\n",
+				__func__, ret);
+		goto err_gpio_deconfig;
+	}
 
 	//---prepare for spi parameter---
 	if (ts->client->master->flags & SPI_MASTER_HALF_DUPLEX) {
 		input_err(true, &client->dev,"Full duplex not supported by master\n");
 		ret = -EIO;
-		goto err_ckeck_full_duplex;
+		goto err_gpio_deconfig;
 	}
 	ts->client->bits_per_word = 8;
 	ts->client->mode = SPI_MODE_0;
@@ -2145,7 +2194,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	ret = spi_setup(ts->client);
 	if (ret < 0) {
 		input_err(true, &client->dev,"Failed to perform SPI setup\n");
-		goto err_spi_setup;
+		goto err_gpio_deconfig;
 	}
 
 #ifdef CONFIG_MTK_SPI
@@ -2298,18 +2347,22 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 
 	//---set int-pin & request irq---
 	client->irq = gpio_to_irq(platdata->irq_gpio);
-	if (client->irq) {
-		input_info(true, &client->dev,"irq_flags=0x%X\n", ts->platdata->irq_flags);
-		ts->irq_enabled = true;
-		ret = request_threaded_irq(client->irq, NULL, nvt_ts_work_func,
-						ts->platdata->irq_flags, NVT_SPI_NAME, ts);
-		if (ret != 0) {
-			input_err(true, &client->dev,"request irq failed. ret=%d\n", ret);
-			goto err_int_request_failed;
-		} else {
-			nvt_irq_enable(false);
-			input_err(true, &client->dev,"request irq %d succeed\n", client->irq);
-		}
+	if (client->irq < 0) {
+		ret = client->irq;
+		input_err(true, &client->dev, "failed to map irq GPIO: %d\n", ret);
+		goto err_int_request_failed;
+	}
+
+	input_info(true, &client->dev,"irq_flags=0x%X\n", ts->platdata->irq_flags);
+	ts->irq_enabled = true;
+	ret = request_threaded_irq(client->irq, NULL, nvt_ts_work_func,
+					ts->platdata->irq_flags, NVT_SPI_NAME, ts);
+	if (ret != 0) {
+		input_err(true, &client->dev,"request irq failed. ret=%d\n", ret);
+		goto err_int_request_failed;
+	} else {
+		nvt_irq_enable(false);
+		input_err(true, &client->dev,"request irq %d succeed\n", client->irq);
 	}
 
 	if (ts->platdata->support_ear_detect)
@@ -2476,16 +2529,14 @@ err_input_dev_alloc_failed:
 err_chipvertrim_failed:
 	mutex_destroy(&ts->xbuf_lock);
 	mutex_destroy(&ts->lock);
+err_gpio_deconfig:
 	nvt_gpio_deconfig(ts);
-err_spi_setup:
-err_ckeck_full_duplex:
 	spi_set_drvdata(client, NULL);
-	regulator_put(ts->regulator_vdd);
-	regulator_put(ts->regulator_lcd_reset);
-	regulator_put(ts->regulator_lcd_bl_en);
+	nvt_regulator_deinit(ts);
 err_gpio_config_failed:
 err_parse_dt_failed:
 	if (ts->platdata) {
+		client->dev.platform_data = NULL;
 		devm_kfree(&client->dev, ts->platdata);
 		ts->platdata = NULL;
 	}
@@ -2575,9 +2626,7 @@ static int32_t nvt_ts_remove(struct spi_device *client)
 	mutex_destroy(&ts->lock);
 
 	nvt_gpio_deconfig(ts);
-	regulator_put(ts->regulator_vdd);
-	regulator_put(ts->regulator_lcd_reset);
-	regulator_put(ts->regulator_lcd_bl_en);
+	nvt_regulator_deinit(ts);
 
 	if (ts->input_dev) {
 		input_unregister_device(ts->input_dev);
