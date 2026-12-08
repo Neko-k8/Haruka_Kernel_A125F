@@ -35,6 +35,7 @@ static enum power_supply_property sm5714_fuelgauge_props[] = {
 	POWER_SUPPLY_PROP_ENERGY_FULL_DESIGN,
 	POWER_SUPPLY_PROP_TIME_TO_FULL_NOW,
 	POWER_SUPPLY_PROP_CHARGE_ENABLED,
+	POWER_SUPPLY_PROP_CHARGING_ENABLED,
 #if defined(CONFIG_BATTERY_AGE_FORECAST)
 	POWER_SUPPLY_PROP_CAPACITY_LEVEL,
 #endif
@@ -1879,6 +1880,17 @@ static int sm5714_fg_get_property(struct power_supply *psy,
 
 	pr_info("%s: psp = 0x%x\n", __func__, psp);
 	switch (psp) {
+	case POWER_SUPPLY_PROP_STATUS:
+		if (fuelgauge->info.flag_full_charge)
+			val->intval = POWER_SUPPLY_STATUS_FULL;
+		else if (fuelgauge->is_charging)
+			val->intval = POWER_SUPPLY_STATUS_CHARGING;
+		else if (fuelgauge->ta_exist ||
+			 fuelgauge->info.flag_charge_health)
+			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
+		else
+			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+		break;
 	/* Cell voltage (VCELL, mV) */
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 		sm5714_get_vbat(fuelgauge);
@@ -1908,6 +1920,9 @@ static int sm5714_fg_get_property(struct power_supply *psy,
 			val->intval = fuelgauge->info.batt_avgcurrent * 1000;
 		else
 			val->intval = fuelgauge->info.batt_avgcurrent;
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_FULL:
+		val->intval = fuelgauge->battery_data->Capacity * 1000;
 		break;
 	/* Full Capacity */
 	case POWER_SUPPLY_PROP_ENERGY_NOW:
@@ -2048,6 +2063,10 @@ static int sm5714_fg_get_property(struct power_supply *psy,
 		val->intval = calc_ttf(fuelgauge, val);
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_ENABLED:
+		val->intval = fuelgauge->is_charging;
+		break;
+	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
+		val->intval = fuelgauge->charger_mode;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
 		val->intval =
@@ -2183,6 +2202,15 @@ static int sm5714_fg_set_property(struct power_supply *psy,
 		fuelgauge->initial_update_of_soc = true;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_ENABLED:
+		fuelgauge->is_charging = !!val->intval;
+		break;
+	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
+		if (val->intval < SEC_BAT_CHG_MODE_BUCK_OFF ||
+		    val->intval >= SEC_BAT_CHG_MODE_MAX)
+			return -EINVAL;
+		fuelgauge->charger_mode = val->intval;
+		fuelgauge->is_charging =
+			(val->intval == SEC_BAT_CHG_MODE_CHARGING);
 		break;
 #if defined(CONFIG_BATTERY_AGE_FORECAST)
 	case POWER_SUPPLY_PROP_CAPACITY_LEVEL:

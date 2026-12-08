@@ -314,6 +314,7 @@ struct sm5714_fuelgauge_data {
 	u8 read_sram_reg;
 
 	int cable_type;
+	int charger_mode;
 	bool is_charging;
 	bool ta_exist;
 

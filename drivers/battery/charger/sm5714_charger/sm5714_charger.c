@@ -51,8 +51,6 @@ static enum power_supply_property sm5714_charger_props[] = {
     POWER_SUPPLY_PROP_CURRENT_FULL,
     POWER_SUPPLY_PROP_VOLTAGE_MAX,
     POWER_SUPPLY_PROP_CHARGE_OTG_CONTROL,
-    POWER_SUPPLY_PROP_USB_HC,
-    POWER_SUPPLY_PROP_ENERGY_NOW,
 #if defined(CONFIG_AFC_CHARGER_MODE)
     POWER_SUPPLY_PROP_AFC_CHARGER_MODE,
 #endif
@@ -672,6 +670,9 @@ static int sm5714_chg_get_property(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
 		val->intval = chg_get_regulation_voltage(charger);
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_OTG_CONTROL:
+		val->intval = charger->otg_on;
 		break;
 	case POWER_SUPPLY_PROP_PRESENT:
 		val->intval = psy_chg_get_present(charger);
