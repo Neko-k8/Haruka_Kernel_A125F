@@ -464,6 +464,7 @@ int mt_spower_init(void)
 {
 #ifndef WITHOUT_LKG_EFUSE
 	int devinfo = 0;
+	int ret;
 	unsigned int temp_lkg;
 #endif
 	int i;
@@ -474,8 +475,8 @@ int mt_spower_init(void)
 
 	/* Group FF,TT,SS tables of all the banks together */
 	struct sptab_list *tab[MTK_SPOWER_MAX];
-	struct platform_device *pdev;
-	struct nvmem_device *nvmem_dev;
+	struct platform_device *pdev = NULL;
+	struct nvmem_device *nvmem_dev = NULL;
 	struct device_node *node;
 	unsigned int err_flag = 0;
 
@@ -493,9 +494,13 @@ int mt_spower_init(void)
 		err_flag = 1;
 		goto efuse_end;
 	}
-	pdev = of_platform_device_create(node, NULL, NULL);
+	pdev = of_find_device_by_node(node);
 	if (pdev == NULL) {
-		pr_notice("%s fail to create pdev\n", __func__);
+		pdev = of_device_alloc(node, NULL, NULL);
+	}
+	of_node_put(node);
+	if (pdev == NULL) {
+		pr_notice("%s fail to get pdev\n", __func__);
 		err_flag = 2;
 		goto efuse_end;
 	}
@@ -503,6 +508,7 @@ int mt_spower_init(void)
 	if (IS_ERR(nvmem_dev)) {
 		pr_notice("%s failed to get mtk_efuse device\n",
 			__func__);
+		nvmem_dev = NULL;
 		err_flag = 3;
 		goto efuse_end;
 	}
@@ -517,11 +523,18 @@ efuse_end:
 
 #ifndef WITHOUT_LKG_EFUSE
 	for (i = 0; i < MTK_LEAKAGE_MAX; i++) {
-		if (!err_flag)
-			nvmem_device_read(nvmem_dev,
+		devinfo = 0;
+		if (!err_flag) {
+			ret = nvmem_device_read(nvmem_dev,
 				spower_lkg_info[i].devinfo_idx,
 				sizeof(__u32),
 				&devinfo);
+			if (ret != (int)sizeof(devinfo)) {
+				pr_notice("%s failed to read efuse for %s: %d\n",
+					__func__, spower_lkg_info[i].name, ret);
+				err_flag = 4;
+			}
+		}
 		temp_lkg =
 			(devinfo >> spower_lkg_info[i].devinfo_offset) & 0xff;
 		pr_notice("[Efuse] %s => 0x%x\n", spower_lkg_info[i].name,
@@ -585,10 +598,10 @@ efuse_end:
 	mtSpowerInited = 1;
 
 init_end:
-	if (err_flag != 1 && pdev != NULL) {
-		of_platform_device_destroy(&pdev->dev, NULL);
+	if (nvmem_dev)
+		nvmem_device_put(nvmem_dev);
+	if (pdev)
 		of_dev_put(pdev);
-	}
 	return 0;
 }
 

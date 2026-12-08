@@ -260,6 +260,12 @@ unsigned int mt_gpufreq_target(unsigned int idx)
 
 	mutex_lock(&mt_gpufreq_lock);
 
+	if (!g_opp_table || !g_opp_idx_num) {
+		gpufreq_perr("@%s: OPP table is not initialized\n", __func__);
+		mutex_unlock(&mt_gpufreq_lock);
+		return (unsigned int)-EINVAL;
+	}
+
 #ifdef MT_GPUFREQ_OPP_STRESS_TEST
 	if (g_opp_stress_test_state) {
 		get_random_bytes(&idx, sizeof(idx));
@@ -269,7 +275,7 @@ unsigned int mt_gpufreq_target(unsigned int idx)
 	}
 #endif /* ifdef MT_GPUFREQ_OPP_STRESS_TEST */
 
-	if (idx > (g_opp_idx_num - 1)) {
+	if (idx >= g_opp_idx_num) {
 		gpufreq_pr_debug("@%s: OPP index (%d) is out of range\n",
 			__func__, idx);
 		mutex_unlock(&mt_gpufreq_lock);
@@ -540,6 +546,14 @@ mt_gpufreq_update_volt(unsigned int pmic_volt[], unsigned int array_size)
 	int i;
 
 	mutex_lock(&mt_gpufreq_lock);
+
+	if (!g_opp_table || !g_opp_idx_num ||
+	    (array_size && !pmic_volt) || array_size > g_opp_idx_num ||
+	    g_cur_opp_cond_idx >= g_opp_idx_num) {
+		gpufreq_perr("@%s: invalid OPP voltage table input\n", __func__);
+		mutex_unlock(&mt_gpufreq_lock);
+		return (unsigned int)-EINVAL;
+	}
 
 	gpufreq_pr_debug("@%s: update OPP table to given voltage\n", __func__);
 
@@ -2295,6 +2309,12 @@ static int __mt_gpufreq_pdrv_probe(struct platform_device *pdev)
 	if (IS_ERR(efuse_buf)) {
 		gpufreq_perr("@%s: cannot get efuse_buf\n", __func__);
 		ret = PTR_ERR(efuse_buf);
+		goto err_free_clk;
+	}
+	if (efuse_len < sizeof(*efuse_buf)) {
+		gpufreq_perr("@%s: efuse cell is too short\n", __func__);
+		kfree(efuse_buf);
+		ret = -EINVAL;
 		goto err_free_clk;
 	}
 

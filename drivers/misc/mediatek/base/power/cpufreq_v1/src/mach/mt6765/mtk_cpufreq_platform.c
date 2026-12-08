@@ -519,37 +519,68 @@ int mt_cpufreq_turbo_config(enum mt_cpu_dvfs_id id,
 int mt_cpufreq_regulator_map(struct platform_device *pdev)
 {
 	regulator_proc1 = regulator_get(&pdev->dev, "vproc");
-	if (GEN_DB_ON(IS_ERR(regulator_proc1), "vproc Get Failed"))
-		return -ENODEV;
+	if (IS_ERR(regulator_proc1)) {
+		int ret = PTR_ERR(regulator_proc1);
+
+		regulator_proc1 = NULL;
+		GEN_DB_ON(1, "vproc Get Failed");
+		return ret;
+	}
 
 	regulator_sram1 = regulator_get(&pdev->dev, "vsram_proc");
-	if (GEN_DB_ON(IS_ERR(regulator_sram1), "vsram_proc Get Failed"))
-		return -ENODEV;
+	if (IS_ERR(regulator_sram1)) {
+		int ret = PTR_ERR(regulator_sram1);
+
+		regulator_sram1 = NULL;
+		regulator_put(regulator_proc1);
+		regulator_proc1 = NULL;
+		GEN_DB_ON(1, "vsram_proc Get Failed");
+		return ret;
+	}
 
 	return 0;
+}
+
+void mt_cpufreq_regulator_unmap(void)
+{
+	if (!IS_ERR_OR_NULL(regulator_sram1))
+		regulator_put(regulator_sram1);
+	if (!IS_ERR_OR_NULL(regulator_proc1))
+		regulator_put(regulator_proc1);
+	regulator_sram1 = NULL;
+	regulator_proc1 = NULL;
 }
 
 int mt_cpufreq_dts_map(void)
 {
 	struct device_node *node;
+	void __iomem *base;
 
 	/* apmixed */
 	node = of_find_compatible_node(NULL, NULL, APMIXED_NODE);
 	if (GEN_DB_ON(!node, "APMIXED Not Found"))
 		return -ENODEV;
 
-	apmixed_base = (unsigned long)of_iomap(node, 0);
-	if (GEN_DB_ON(!apmixed_base, "APMIXED Map Failed"))
+	base = of_iomap(node, 0);
+	of_node_put(node);
+	if (GEN_DB_ON(!base, "APMIXED Map Failed"))
 		return -ENOMEM;
+	apmixed_base = (unsigned long)base;
 
 	/* mcucfg */
 	node = of_find_compatible_node(NULL, NULL, MCUCFG_NODE);
-	if (GEN_DB_ON(!node, "MCUCFG Not Found"))
+	if (GEN_DB_ON(!node, "MCUCFG Not Found")) {
+		iounmap(base);
 		return -ENODEV;
+	}
 
-	mcucfg_base = (unsigned long)of_iomap(node, 0);
-	if (GEN_DB_ON(!mcucfg_base, "MCUCFG Map Failed"))
+	base = of_iomap(node, 0);
+	of_node_put(node);
+	if (GEN_DB_ON(!base, "MCUCFG Map Failed")) {
+		iounmap((void __iomem *)apmixed_base);
 		return -ENOMEM;
+	}
+	mcucfg_base = (unsigned long)base;
 
 	return 0;
 }
@@ -572,22 +603,33 @@ unsigned int _mt_cpufreq_get_cpu_level(void)
 
 	if (!node) {
 		tag_pr_info("%s fail to get device node\n", __func__);
-		return 0;
+		return lv;
 	}
 	pdev = of_device_alloc(node, NULL, NULL);
+	of_node_put(node);
 	if (!pdev) {
 		tag_pr_info("%s fail to create device node\n", __func__);
-		return 0;
+		return lv;
 	}
 	efuse_cell = nvmem_cell_get(&pdev->dev, "efuse_segment_cell");
 	if (IS_ERR(efuse_cell)) {
 		tag_pr_info("@%s: cannot get efuse_cell, errno %ld\n",
 			__func__, PTR_ERR(efuse_cell));
-		return 0;
+		goto out;
 	}
 
 	efuse_buf = (unsigned int *)nvmem_cell_read(efuse_cell, &efuse_len);
 	nvmem_cell_put(efuse_cell);
+	if (IS_ERR(efuse_buf)) {
+		tag_pr_info("@%s: cannot read efuse_cell, errno %ld\n",
+			__func__, PTR_ERR(efuse_buf));
+		goto out;
+	}
+	if (efuse_len < sizeof(*efuse_buf)) {
+		tag_pr_info("@%s: efuse_cell is too short\n", __func__);
+		kfree(efuse_buf);
+		goto out;
+	}
 	efuse_seg = *efuse_buf;
 	val = efuse_seg;
 	kfree(efuse_buf);
@@ -597,11 +639,21 @@ unsigned int _mt_cpufreq_get_cpu_level(void)
 	if (IS_ERR(efuse_cell)) {
 		tag_pr_info("@%s: cannot get efuse_ly_cell, errno %ld\n",
 			__func__, PTR_ERR(efuse_cell));
-		return 0;
+		goto out;
 	}
 
 	efuse_ly_buf = (unsigned int *)nvmem_cell_read(efuse_cell, &efuse_len);
 	nvmem_cell_put(efuse_cell);
+	if (IS_ERR(efuse_ly_buf)) {
+		tag_pr_info("@%s: cannot read efuse_ly_cell, errno %ld\n",
+			__func__, PTR_ERR(efuse_ly_buf));
+		goto out;
+	}
+	if (efuse_len < sizeof(*efuse_ly_buf)) {
+		tag_pr_info("@%s: efuse_ly_cell is too short\n", __func__);
+		kfree(efuse_ly_buf);
+		goto out;
+	}
 	efuse_ly = *efuse_ly_buf;
 	val_ly = (efuse_ly >> 1) & 0x1;
 	kfree(efuse_ly_buf);
@@ -634,7 +686,7 @@ unsigned int _mt_cpufreq_get_cpu_level(void)
 		lv, turbo_flag, val, val_ly,
 		UP_VPROC_ST, DOWN_VPROC_ST,
 		UP_VSRAM_ST, DOWN_VSRAM_ST);
-	/* free pdev */
+out:
 	if (pdev != NULL) {
 		of_platform_device_destroy(&pdev->dev, NULL);
 		of_dev_put(pdev);

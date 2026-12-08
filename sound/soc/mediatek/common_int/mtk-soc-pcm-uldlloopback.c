@@ -48,6 +48,7 @@
 #include "mtk-soc-pcm-common.h"
 #include "mtk-soc-pcm-platform.h"
 #include <linux/dma-mapping.h>
+#include <linux/slab.h>
 
 /*
  *    function implementation
@@ -55,6 +56,10 @@
 
 static int m_input_use_single_ch;
 static int m_input_use_lch;
+
+struct mtk_uldlloopback_pcm_state {
+	bool paths_enabled;
+};
 
 static const char *const LR_channel_switch[] = {"Off", "Left", "Right"};
 static const char *const switch_texts[] = {"Off", "On"};
@@ -210,6 +215,7 @@ static struct snd_pcm_hw_constraint_list constraints_sample_rates = {
 static int mtk_uldlloopback_open(struct snd_pcm_substream *substream)
 {
 	struct snd_pcm_runtime *runtime = substream->runtime;
+	struct mtk_uldlloopback_pcm_state *state;
 	int ret = 0;
 
 	pr_debug("%s, stream = %s\n", __func__,
@@ -225,8 +231,12 @@ static int mtk_uldlloopback_open(struct snd_pcm_substream *substream)
 
 	ret = snd_pcm_hw_constraint_list(runtime, 0, SNDRV_PCM_HW_PARAM_RATE,
 					 &constraints_sample_rates);
+	if (ret < 0)
+		goto err_clk;
 	ret = snd_pcm_hw_constraint_integer(runtime,
 					    SNDRV_PCM_HW_PARAM_PERIODS);
+	if (ret < 0)
+		goto err_clk;
 
 	/* print for hw pcm information */
 	pr_debug("mtk_uldlloopback_open runtime rate = %d channels = %d\n",
@@ -234,20 +244,32 @@ static int mtk_uldlloopback_open(struct snd_pcm_substream *substream)
 	runtime->hw.info |= SNDRV_PCM_INFO_INTERLEAVED;
 	runtime->hw.info |= SNDRV_PCM_INFO_NONINTERLEAVED;
 
-	if (ret < 0) {
-		pr_err("mtk_uldlloopbackpcm_close\n");
-		mtk_uldlloopbackpcm_close(substream);
-		return ret;
+	state = kzalloc(sizeof(*state), GFP_KERNEL);
+	if (!state) {
+		ret = -ENOMEM;
+		goto err_clk;
 	}
+	runtime->private_data = state;
 
 	return 0;
+
+err_clk:
+	AudDrv_Clk_Off();
+	return ret;
 }
 
 static int mtk_uldlloopbackpcm_close(struct snd_pcm_substream *substream)
 {
+	struct snd_pcm_runtime *runtime = substream->runtime;
+	struct mtk_uldlloopback_pcm_state *state = runtime->private_data;
+
 	pr_debug("%s\n", __func__);
-	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
-		pr_err("%s  with SNDRV_PCM_STREAM_CAPTURE\n", __func__);
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE ||
+	    !state || !state->paths_enabled) {
+		if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+			pr_debug("%s with SNDRV_PCM_STREAM_CAPTURE\n", __func__);
+		kfree(state);
+		runtime->private_data = NULL;
 		AudDrv_Clk_Off();
 		return 0;
 	}
@@ -279,7 +301,7 @@ static int mtk_uldlloopbackpcm_close(struct snd_pcm_substream *substream)
 
 	/* stop DAC output */
 	SetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_OUT_DAC, false);
-	if (GetI2SDacEnable() == false)
+	if (!GetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_OUT_DAC))
 		SetI2SDacEnable(false);
 
 	/* stop I2S */
@@ -291,6 +313,8 @@ static int mtk_uldlloopbackpcm_close(struct snd_pcm_substream *substream)
 	EnableAfe(false);
 
 	AudDrv_Clk_Off();
+	kfree(state);
+	runtime->private_data = NULL;
 	return 0;
 }
 
@@ -304,7 +328,7 @@ static int mtk_uldlloopbackpcm_trigger(struct snd_pcm_substream *substream,
 	case SNDRV_PCM_TRIGGER_RESUME:
 	case SNDRV_PCM_TRIGGER_STOP:
 	case SNDRV_PCM_TRIGGER_SUSPEND:
-		break;
+		return 0;
 	}
 	return -EINVAL;
 }
@@ -337,16 +361,23 @@ static struct page *mtk_uldlloopback_page(struct snd_pcm_substream *substream,
 static int mtk_uldlloopback_pcm_prepare(struct snd_pcm_substream *substream)
 {
 	struct snd_pcm_runtime *runtime = substream->runtime;
+	struct mtk_uldlloopback_pcm_state *state = runtime->private_data;
 	/* unsigned int eSamplingRate = SampleRateTransform(runtime->rate); */
 	/* unsigned int dVoiceModeSelect = 0; */
 	/* unsigned int Audio_I2S_Dac = 0; */
 	unsigned int u32AudioI2S = 0;
 	bool mI2SWLen;
 
+	if (!state)
+		return -EINVAL;
+
 	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
 		pr_debug("%s  SNDRV_PCM_STREAM_CAPTURE return\n", __func__);
 		return 0;
 	}
+
+	if (!runtime->rate)
+		return -EINVAL;
 
 	pr_debug("%s rate = %d\n", __func__, runtime->rate);
 
@@ -410,19 +441,28 @@ static int mtk_uldlloopback_pcm_prepare(struct snd_pcm_substream *substream)
 	Afe_Set_Reg(AFE_I2S_CON3, u32AudioI2S | 1, AFE_MASK_ALL);
 
 	/* start I2S DAC out */
-	if (GetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_OUT_DAC) == false) {
-		SetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_OUT_DAC, true);
-		SetI2SDacOut(substream->runtime->rate, false, mI2SWLen);
-		SetI2SDacEnable(true);
-	} else
-		SetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_OUT_DAC, true);
+	if (!state->paths_enabled) {
+		if (GetMemoryPathEnable(
+			    Soc_Aud_Digital_Block_I2S_OUT_DAC) == false) {
+			SetMemoryPathEnable(
+				Soc_Aud_Digital_Block_I2S_OUT_DAC, true);
+			SetI2SDacOut(substream->runtime->rate, false,
+				     mI2SWLen);
+			SetI2SDacEnable(true);
+		} else {
+			SetMemoryPathEnable(
+				Soc_Aud_Digital_Block_I2S_OUT_DAC, true);
+		}
 
-	if (GetMemoryPathEnable(Soc_Aud_Digital_Block_ADDA_UL) == false) {
-		SetMemoryPathEnable(Soc_Aud_Digital_Block_ADDA_UL, true);
-		set_adc_in(substream->runtime->rate);
-		set_adc_enable(true);
-	} else
-		SetMemoryPathEnable(Soc_Aud_Digital_Block_ADDA_UL, true);
+		if (GetMemoryPathEnable(Soc_Aud_Digital_Block_ADDA_UL) == false) {
+			SetMemoryPathEnable(Soc_Aud_Digital_Block_ADDA_UL, true);
+			set_adc_in(substream->runtime->rate);
+			set_adc_enable(true);
+		} else {
+			SetMemoryPathEnable(Soc_Aud_Digital_Block_ADDA_UL, true);
+		}
+		state->paths_enabled = true;
+	}
 
 	EnableAfe(true);
 

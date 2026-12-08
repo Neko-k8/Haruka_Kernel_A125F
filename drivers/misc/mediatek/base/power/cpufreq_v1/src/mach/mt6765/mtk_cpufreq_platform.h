@@ -69,6 +69,7 @@ extern int mt_cpufreq_turbo_config(enum mt_cpu_dvfs_id id,
 
 
 extern int mt_cpufreq_regulator_map(struct platform_device *pdev);
+extern void mt_cpufreq_regulator_unmap(void);
 extern int mt_cpufreq_dts_map(void);
 extern unsigned int _mt_cpufreq_get_cpu_level(void);
 

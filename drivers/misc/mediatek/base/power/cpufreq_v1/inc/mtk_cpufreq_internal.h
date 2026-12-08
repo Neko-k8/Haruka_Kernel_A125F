@@ -298,6 +298,7 @@ extern cpuVoltsampler_func g_pCpuVoltSampler;
 extern int is_in_suspend(void);
 
 extern int cpufreq_procfs_init(void);
+extern void cpufreq_procfs_exit(void);
 extern char *_copy_from_user_for_proc(const char __user *buffer, size_t count);
 
 /* SRAM debugging*/

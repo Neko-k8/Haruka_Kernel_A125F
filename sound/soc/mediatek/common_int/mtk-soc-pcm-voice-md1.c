@@ -48,6 +48,7 @@
 #include "mtk-soc-pcm-common.h"
 #include "mtk-soc-pcm-platform.h"
 #include <linux/dma-mapping.h>
+#include <linux/slab.h>
 
 /*
  *    declaration
@@ -67,6 +68,10 @@ struct mtk_voice_property {
 	int speech_md_epof;
 	int speech_bt_sco_wb;
 	int speech_md_active;
+};
+
+struct mtk_voice_pcm_state {
+	bool paths_enabled;
 };
 
 /*
@@ -246,6 +251,7 @@ static const struct snd_kcontrol_new mtk_voice_speech_controls[] = {
 static int mtk_voice_pcm_open(struct snd_pcm_substream *substream)
 {
 	struct snd_pcm_runtime *runtime = substream->runtime;
+	struct mtk_voice_pcm_state *state;
 	int ret = 0;
 
 	AudDrv_Clk_On();
@@ -258,31 +264,41 @@ static int mtk_voice_pcm_open(struct snd_pcm_substream *substream)
 
 	ret = snd_pcm_hw_constraint_list(runtime, 0, SNDRV_PCM_HW_PARAM_RATE,
 					 &constraints_sample_rates);
+	if (ret < 0)
+		goto err_clk;
 	ret = snd_pcm_hw_constraint_integer(runtime,
 					    SNDRV_PCM_HW_PARAM_PERIODS);
-
-	if (ret < 0) {
-		pr_err("%s(), stream(%d) snd_pcm_hw_constraint_integer failed, ret(%d)\n",
-		       __func__, substream->stream, ret);
-	}
+	if (ret < 0)
+		goto err_clk;
 
 	runtime->hw.info |= SNDRV_PCM_INFO_INTERLEAVED;
 	runtime->hw.info |= SNDRV_PCM_INFO_NONINTERLEAVED;
 
-	if (ret < 0) {
-		mtk_voice_close(substream);
-		return ret;
+	state = kzalloc(sizeof(*state), GFP_KERNEL);
+	if (!state) {
+		ret = -ENOMEM;
+		goto err_clk;
 	}
+	runtime->private_data = state;
+
 	return 0;
+
+err_clk:
+	AudDrv_Clk_Off();
+	return ret;
 }
 
 static int mtk_voice_close(struct snd_pcm_substream *substream)
 {
+	struct snd_pcm_runtime *runtime = substream->runtime;
+	struct mtk_voice_pcm_state *state = runtime->private_data;
+	bool paths_enabled = state && state->paths_enabled;
+
 	pr_info("%s(), stream(%d)\n", __func__, substream->stream);
 
 	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
 		/* 3-mic setting */
-		if (substream->runtime->channels > 2) {
+		if (paths_enabled && runtime->channels > 2) {
 			SetIntfConnection(
 				Soc_Aud_InterCon_DisConnect,
 				Soc_Aud_AFE_IO_Block_ADDA_UL2,
@@ -294,6 +310,15 @@ static int mtk_voice_close(struct snd_pcm_substream *substream)
 				    Soc_Aud_Digital_Block_ADDA_UL2) == false)
 				set_adc2_enable(false);
 		}
+		kfree(state);
+		runtime->private_data = NULL;
+		AudDrv_Clk_Off();
+		return 0;
+	}
+
+	if (!paths_enabled) {
+		kfree(state);
+		runtime->private_data = NULL;
 		AudDrv_Clk_Off();
 		return 0;
 	}
@@ -310,9 +335,10 @@ static int mtk_voice_close(struct snd_pcm_substream *substream)
 			  Soc_Aud_AFE_IO_Block_MODEM_PCM_2_I_CH1,
 			  Soc_Aud_AFE_IO_Block_I2S1_DAC_2);
 
-	SetI2SDacEnable(false);
 	SetModemPcmEnable(MODEM_1, false);
 	SetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_OUT_DAC, false);
+	if (!GetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_OUT_DAC))
+		SetI2SDacEnable(false);
 
 	SetMemoryPathEnable(Soc_Aud_Digital_Block_ADDA_UL, false);
 	if (GetMemoryPathEnable(Soc_Aud_Digital_Block_ADDA_UL) == false)
@@ -322,6 +348,8 @@ static int mtk_voice_close(struct snd_pcm_substream *substream)
 	AudDrv_Clk_Off();
 
 	Voice_Status = false;
+	kfree(state);
+	runtime->private_data = NULL;
 
 	return 0;
 }
@@ -368,6 +396,13 @@ static struct page *mtk_pcm_page(struct snd_pcm_substream *substream,
 static int mtk_voice1_prepare(struct snd_pcm_substream *substream)
 {
 	struct snd_pcm_runtime *runtimeStream = substream->runtime;
+	struct mtk_voice_pcm_state *state = runtimeStream->private_data;
+
+	if (!state)
+		return -EINVAL;
+
+	if (!runtimeStream->rate)
+		return -EINVAL;
 
 	pr_info("%s(), stream(%d), rate = %d  channels = %d period_size = %lu\n",
 		__func__, substream->stream, runtimeStream->rate,
@@ -383,14 +418,19 @@ static int mtk_voice1_prepare(struct snd_pcm_substream *substream)
 
 			if (GetMemoryPathEnable(
 				    Soc_Aud_Digital_Block_ADDA_UL2) == false) {
-				SetMemoryPathEnable(
-					Soc_Aud_Digital_Block_ADDA_UL2, true);
+				if (!state->paths_enabled)
+					SetMemoryPathEnable(
+						Soc_Aud_Digital_Block_ADDA_UL2,
+						true);
 				set_adc2_in(substream->runtime->rate);
 				set_adc2_enable(true);
 			} else {
-				SetMemoryPathEnable(
-					Soc_Aud_Digital_Block_ADDA_UL2, true);
+				if (!state->paths_enabled)
+					SetMemoryPathEnable(
+						Soc_Aud_Digital_Block_ADDA_UL2,
+						true);
 			}
+			state->paths_enabled = true;
 		}
 		return 0;
 	}
@@ -408,16 +448,20 @@ static int mtk_voice1_prepare(struct snd_pcm_substream *substream)
 	/* start I2S DAC out */
 	SetI2SDacOut(substream->runtime->rate, false,
 		     Soc_Aud_I2S_WLEN_WLEN_16BITS);
-	SetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_OUT_DAC, true);
+	if (!state->paths_enabled)
+		SetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_OUT_DAC, true);
 	SetI2SDacEnable(true);
 
 	if (GetMemoryPathEnable(Soc_Aud_Digital_Block_ADDA_UL) == false) {
-		SetMemoryPathEnable(Soc_Aud_Digital_Block_ADDA_UL, true);
+		if (!state->paths_enabled)
+			SetMemoryPathEnable(Soc_Aud_Digital_Block_ADDA_UL, true);
 		set_adc_in(substream->runtime->rate);
 		set_adc_enable(true);
 	} else {
-		SetMemoryPathEnable(Soc_Aud_Digital_Block_ADDA_UL, true);
+		if (!state->paths_enabled)
+			SetMemoryPathEnable(Soc_Aud_Digital_Block_ADDA_UL, true);
 	}
+	state->paths_enabled = true;
 
 	EnableAfe(true);
 

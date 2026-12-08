@@ -38,17 +38,17 @@ int new_idx_bk;
 
 struct mt_cpu_dvfs *id_to_cpu_dvfs(enum mt_cpu_dvfs_id id)
 {
-	return (id < NR_MT_CPU_DVFS) ? &cpu_dvfs[id] : NULL;
+	return ((int)id >= 0 && id < NR_MT_CPU_DVFS) ? &cpu_dvfs[id] : NULL;
 }
 
 struct buck_ctrl_t *id_to_buck_ctrl(enum mt_cpu_dvfs_buck_id id)
 {
-	return (id < NR_MT_BUCK) ? &buck_ctrl[id] : NULL;
+	return ((int)id >= 0 && id < NR_MT_BUCK) ? &buck_ctrl[id] : NULL;
 }
 
 struct pll_ctrl_t *id_to_pll_ctrl(enum mt_cpu_dvfs_pll_id id)
 {
-	return (id < NR_MT_PLL) ? &pll_ctrl[id] : NULL;
+	return ((int)id >= 0 && id < NR_MT_PLL) ? &pll_ctrl[id] : NULL;
 }
 
 static unsigned int _calc_new_opp_idx(struct mt_cpu_dvfs *p, int new_opp_idx);
@@ -1589,6 +1589,7 @@ static int _mt_cpufreq_pdrv_probe(struct platform_device *pdev)
 {
 	unsigned int lv = _mt_cpufreq_get_cpu_level();
 	struct mt_cpu_dvfs *p;
+	int ret;
 	int j;
 #ifndef CONFIG_HYBRID_CPU_DVFS
 	/* For init voltage check */
@@ -1598,8 +1599,20 @@ static int _mt_cpufreq_pdrv_probe(struct platform_device *pdev)
 #endif
 
 	FUNC_ENTER(FUNC_LV_MODULE);
-	/* init proc */
-	cpufreq_procfs_init();
+
+	ret = cpufreq_procfs_init();
+	if (ret) {
+		tag_pr_notice("failed to initialize cpufreq procfs: %d\n", ret);
+		return ret;
+	}
+
+	ret = mt_cpufreq_regulator_map(pdev);
+	if (ret) {
+		tag_pr_notice("failed to map CPU DVFS regulators: %d\n", ret);
+		cpufreq_procfs_exit();
+		return ret;
+	}
+
 	_mt_cpufreq_aee_init();
 
 #ifdef CONFIG_HYBRID_CPU_DVFS
@@ -1608,8 +1621,6 @@ static int _mt_cpufreq_pdrv_probe(struct platform_device *pdev)
 	/* Default disable schedule assist DVFS */
 	cpuhvfs_set_sched_dvfs_disable(1);
 #endif
-
-	mt_cpufreq_regulator_map(pdev);
 
 	/* Prepare OPP table for PPM in probe to avoid nested lock */
 	for_each_cpu_dvfs(j, p) {
@@ -1638,12 +1649,22 @@ static int _mt_cpufreq_pdrv_probe(struct platform_device *pdev)
 #endif
 	}
 
-	cpufreq_register_driver(&_mt_cpufreq_driver);
+	ret = cpufreq_register_driver(&_mt_cpufreq_driver);
+	if (ret) {
+		tag_pr_notice("failed to register cpufreq driver: %d\n", ret);
+		goto err_cleanup;
+	}
 
 	hp_online = cpuhp_setup_state_nocalls(CPUHP_AP_ONLINE_DYN,
 						"cpu_dvfs:online",
 						cpuhp_cpufreq_online,
 						cpuhp_cpufreq_offline);
+	if (hp_online < 0) {
+		ret = hp_online;
+		tag_pr_notice("failed to register CPU hotplug callbacks: %d\n", ret);
+		cpufreq_unregister_driver(&_mt_cpufreq_driver);
+		goto err_cleanup;
+	}
 
 
 	for_each_cpu_dvfs(j, p) {
@@ -1665,14 +1686,22 @@ static int _mt_cpufreq_pdrv_probe(struct platform_device *pdev)
 	FUNC_EXIT(FUNC_LV_MODULE);
 
 	return 0;
+
+err_cleanup:
+	mt_cpufreq_regulator_unmap();
+	cpufreq_procfs_exit();
+	return ret;
 }
 
 static int _mt_cpufreq_pdrv_remove(struct platform_device *pdev)
 {
 	FUNC_ENTER(FUNC_LV_MODULE);
 
-	cpuhp_remove_state_nocalls(hp_online);
+	if (hp_online >= 0)
+		cpuhp_remove_state_nocalls(hp_online);
 	cpufreq_unregister_driver(&_mt_cpufreq_driver);
+	cpufreq_procfs_exit();
+	mt_cpufreq_regulator_unmap();
 
 	FUNC_EXIT(FUNC_LV_MODULE);
 
@@ -1771,7 +1800,11 @@ static int __init _mt_cpufreq_pdrv_init(void)
 #endif
 
 
-	mt_cpufreq_dts_map();
+	ret = mt_cpufreq_dts_map();
+	if (ret) {
+		tag_pr_notice("failed to map CPU DVFS registers: %d\n", ret);
+		return ret;
+	}
 
 #ifdef SINGLE_CLUSTER
 	cluster_num = (unsigned int)cpufreq_get_nr_clusters();
@@ -1792,6 +1825,8 @@ static int __init _mt_cpufreq_pdrv_init(void)
 
 #ifdef CONFIG_HYBRID_CPU_DVFS	/* before platform_driver_register */
 	ret = cpuhvfs_module_init();
+	if (ret)
+		return ret;
 #endif
 
 #ifndef CPU_DVFS_DT_REG
@@ -1801,6 +1836,7 @@ static int __init _mt_cpufreq_pdrv_init(void)
 	if (ret) {
 		tag_pr_notice("fail to register cpufreq device @ %s()\n",
 		__func__);
+		return ret;
 	}
 #endif
 

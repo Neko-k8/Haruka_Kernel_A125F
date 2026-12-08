@@ -7,6 +7,18 @@
 #include "mtk_cpufreq_hybrid.h"
 #include "mtk_cpufreq_platform.h"
 
+static struct mt_cpu_dvfs *mt_cpufreq_get_ready_dvfs(enum mt_cpu_dvfs_id id)
+{
+	struct mt_cpu_dvfs *p = id_to_cpu_dvfs(id);
+
+	if (!p || !p->opp_tbl || !p->nr_opp_tbl) {
+		pr_warn_ratelimited("mt_cpufreq: unavailable cluster %d\n", id);
+		return NULL;
+	}
+
+	return p;
+}
+
 //#ifdef CONFIG_MTK_CM_MGR_LEGACY
 cpuFreqsampler_func g_pCpuFreqSampler_func_cpi;
 /* cpu governor freq sampler */
@@ -22,9 +34,13 @@ int mt_cpufreq_set_by_wfi_load_cluster(unsigned int cluster_id,
 {
 #ifdef CONFIG_HYBRID_CPU_DVFS
 	enum mt_cpu_dvfs_id id = (enum mt_cpu_dvfs_id) cluster_id;
+	struct mt_cpu_dvfs *p = mt_cpufreq_get_ready_dvfs(id);
 
-	if (freq < mt_cpufreq_get_freq_by_idx(id, 15))
-		freq = mt_cpufreq_get_freq_by_idx(id, 15);
+	if (!p)
+		return -EINVAL;
+
+	if (freq < mt_cpufreq_get_freq_by_idx(id, p->nr_opp_tbl - 1))
+		freq = mt_cpufreq_get_freq_by_idx(id, p->nr_opp_tbl - 1);
 
 	if (freq > mt_cpufreq_get_freq_by_idx(id, 0))
 		freq = mt_cpufreq_get_freq_by_idx(id, 0);
@@ -34,7 +50,7 @@ int mt_cpufreq_set_by_wfi_load_cluster(unsigned int cluster_id,
 		g_pCpuFreqSampler_func_cpi(id, freq);
 //#endif /* CONFIG_MTK_CM_MGR */
 
-	cpuhvfs_set_dvfs(id, freq);
+	return cpuhvfs_set_dvfs(id, freq);
 #endif
 
 	return 0;
@@ -46,14 +62,18 @@ int mt_cpufreq_set_by_schedule_load_cluster(unsigned int cluster_id,
 {
 #ifdef CONFIG_HYBRID_CPU_DVFS
 	enum mt_cpu_dvfs_id id = (enum mt_cpu_dvfs_id) cluster_id;
+	struct mt_cpu_dvfs *p = mt_cpufreq_get_ready_dvfs(id);
 
-	if (freq < mt_cpufreq_get_freq_by_idx(id, 15))
-		freq = mt_cpufreq_get_freq_by_idx(id, 15);
+	if (!p)
+		return -EINVAL;
+
+	if (freq < mt_cpufreq_get_freq_by_idx(id, p->nr_opp_tbl - 1))
+		freq = mt_cpufreq_get_freq_by_idx(id, p->nr_opp_tbl - 1);
 
 	if (freq > mt_cpufreq_get_freq_by_idx(id, 0))
 		freq = mt_cpufreq_get_freq_by_idx(id, 0);
 
-	cpuhvfs_set_cluster_load_freq(id, freq);
+	return cpuhvfs_set_cluster_load_freq(id, freq);
 #endif
 
 	return 0;
@@ -64,8 +84,13 @@ unsigned int mt_cpufreq_find_close_freq(unsigned int cluster_id,
 	unsigned int freq)
 {
 	enum mt_cpu_dvfs_id id = (enum mt_cpu_dvfs_id) cluster_id;
-	struct mt_cpu_dvfs *p = id_to_cpu_dvfs(id);
-	int idx = _search_available_freq_idx(p, freq, CPUFREQ_RELATION_L);
+	struct mt_cpu_dvfs *p = mt_cpufreq_get_ready_dvfs(id);
+	int idx;
+
+	if (!p)
+		return 0;
+
+	idx = _search_available_freq_idx(p, freq, CPUFREQ_RELATION_L);
 
 	if (idx < 0)
 		idx = 0;
@@ -78,13 +103,16 @@ unsigned int mt_cpufreq_find_Vboot_idx(unsigned int cluster_id)
 {
 #ifdef VBOOT_VOLT
 	enum mt_cpu_dvfs_id id = (enum mt_cpu_dvfs_id) cluster_id;
-	struct mt_cpu_dvfs *p = id_to_cpu_dvfs(id);
+	struct mt_cpu_dvfs *p = mt_cpufreq_get_ready_dvfs(id);
 	int idx = -1;
+
+	if (!p)
+		return 0;
 
 	idx = _search_available_freq_idx_under_v(p, VBOOT_VOLT);
 
-	if (idx > p->nr_opp_tbl)
-		idx = p->nr_opp_tbl;
+	if (idx >= p->nr_opp_tbl)
+		idx = p->nr_opp_tbl - 1;
 
 	return idx;
 #else
@@ -105,17 +133,21 @@ int mt_cpufreq_set_iccs_frequency_by_cluster(int en, unsigned int cluster_id,
 {
 #ifdef CONFIG_HYBRID_CPU_DVFS
 	enum mt_cpu_dvfs_id id = (enum mt_cpu_dvfs_id) cluster_id;
+	struct mt_cpu_dvfs *p = mt_cpufreq_get_ready_dvfs(id);
+
+	if (!p)
+		return -EINVAL;
 
 	if (!en)
-		freq = mt_cpufreq_get_freq_by_idx(id, 15);
+		freq = mt_cpufreq_get_freq_by_idx(id, p->nr_opp_tbl - 1);
 
-	if (freq < mt_cpufreq_get_freq_by_idx(id, 15))
-		freq = mt_cpufreq_get_freq_by_idx(id, 15);
+	if (freq < mt_cpufreq_get_freq_by_idx(id, p->nr_opp_tbl - 1))
+		freq = mt_cpufreq_get_freq_by_idx(id, p->nr_opp_tbl - 1);
 
 	if (freq > mt_cpufreq_get_freq_by_idx(id, 0))
 		freq = mt_cpufreq_get_freq_by_idx(id, 0);
 
-	cpuhvfs_set_iccs_freq(id, freq);
+	return cpuhvfs_set_iccs_freq(id, freq);
 #endif
 
 	return 0;
@@ -133,7 +165,13 @@ EXPORT_SYMBOL(is_in_suspend);
 int mt_cpufreq_update_volt(enum mt_cpu_dvfs_id id, unsigned int *volt_tbl,
 	int nr_volt_tbl)
 {
-	struct mt_cpu_dvfs *p = id_to_cpu_dvfs(id);
+	struct mt_cpu_dvfs *p = mt_cpufreq_get_ready_dvfs(id);
+
+	if (!p || !volt_tbl || nr_volt_tbl < p->nr_opp_tbl) {
+		pr_warn_ratelimited("mt_cpufreq: invalid voltage table for cluster %d\n",
+				id);
+		return -EINVAL;
+	}
 
 	FUNC_ENTER(FUNC_LV_API);
 
@@ -211,10 +249,20 @@ unsigned int mt_cpufreq_get_cur_volt(enum mt_cpu_dvfs_id id)
 	return 0;
 #else
 #ifdef CONFIG_HYBRID_CPU_DVFS
+	if (!mt_cpufreq_get_ready_dvfs(id))
+		return 0;
+
 	return cpuhvfs_get_cur_volt(id);
 #else
-	struct mt_cpu_dvfs *p = id_to_cpu_dvfs(id);
-	struct buck_ctrl_t *vproc_p = id_to_buck_ctrl(p->Vproc_buck_id);
+	struct mt_cpu_dvfs *p = mt_cpufreq_get_ready_dvfs(id);
+	struct buck_ctrl_t *vproc_p;
+
+	if (!p)
+		return 0;
+
+	vproc_p = id_to_buck_ctrl(p->Vproc_buck_id);
+	if (!vproc_p)
+		return 0;
 
 	return vproc_p->cur_volt;
 #endif
@@ -227,18 +275,26 @@ unsigned int mt_cpufreq_get_cur_freq(enum mt_cpu_dvfs_id id)
 #ifdef CPU_DVFS_NOT_READY
 	return 0;
 #else
+	struct mt_cpu_dvfs *p = mt_cpufreq_get_ready_dvfs(id);
 #ifdef CONFIG_HYBRID_CPU_DVFS
-	int freq_idx = cpuhvfs_get_cur_dvfs_freq_idx(id);
+	int freq_idx;
+#endif
+
+	if (!p)
+		return 0;
+#ifdef CONFIG_HYBRID_CPU_DVFS
+	freq_idx = cpuhvfs_get_cur_dvfs_freq_idx(id);
 
 	if (freq_idx < 0)
 		freq_idx = 0;
 
-	if (freq_idx > 15)
-		freq_idx = 15;
+	if (freq_idx >= p->nr_opp_tbl)
+		freq_idx = p->nr_opp_tbl - 1;
 
 	return mt_cpufreq_get_freq_by_idx(id, freq_idx);
 #else
-	struct mt_cpu_dvfs *p = id_to_cpu_dvfs(id);
+	if (p->idx_opp_tbl < 0 || p->idx_opp_tbl >= p->nr_opp_tbl)
+		return 0;
 
 	return cpu_dvfs_get_cur_freq(p);
 #endif
@@ -252,18 +308,24 @@ unsigned int mt_cpufreq_get_cur_freq_idx(enum mt_cpu_dvfs_id id)
 	return 0;
 #else
 #ifdef CONFIG_HYBRID_CPU_DVFS
-	int freq_idx = cpuhvfs_get_cur_dvfs_freq_idx(id);
+	struct mt_cpu_dvfs *p = mt_cpufreq_get_ready_dvfs(id);
+	int freq_idx;
+
+	if (!p)
+		return 0;
+
+	freq_idx = cpuhvfs_get_cur_dvfs_freq_idx(id);
 
 	if (freq_idx < 0)
 		freq_idx = 0;
 
-	if (freq_idx > 15)
-		freq_idx = 15;
+	if (freq_idx >= p->nr_opp_tbl)
+		freq_idx = p->nr_opp_tbl - 1;
 
 	return freq_idx;
-#endif
-	/* Not Support */
+#else
 	return 0;
+#endif
 #endif
 }
 EXPORT_SYMBOL(mt_cpufreq_get_cur_freq_idx);
@@ -273,11 +335,13 @@ unsigned int mt_cpufreq_get_freq_by_idx(enum mt_cpu_dvfs_id id, int idx)
 #ifdef CPU_DVFS_NOT_READY
 	return 0;
 #else
-	struct mt_cpu_dvfs *p = id_to_cpu_dvfs(id);
+	struct mt_cpu_dvfs *p = mt_cpufreq_get_ready_dvfs(id);
 
 	FUNC_ENTER(FUNC_LV_API);
 
-	if (!cpu_dvfs_is_available(p)) {
+	if (!p || idx < 0 || idx >= p->nr_opp_tbl) {
+		pr_warn_ratelimited("mt_cpufreq: invalid frequency OPP %d for cluster %d\n",
+				idx, id);
 		FUNC_EXIT(FUNC_LV_API);
 		return 0;
 	}
@@ -294,11 +358,13 @@ unsigned int mt_cpufreq_get_volt_by_idx(enum mt_cpu_dvfs_id id, int idx)
 #ifdef CPU_DVFS_NOT_READY
 	return 0;
 #else
-	struct mt_cpu_dvfs *p = id_to_cpu_dvfs(id);
+	struct mt_cpu_dvfs *p = mt_cpufreq_get_ready_dvfs(id);
 
 	FUNC_ENTER(FUNC_LV_API);
 
-	if (!cpu_dvfs_is_available(p)) {
+	if (!p || idx < 0 || idx >= p->nr_opp_tbl) {
+		pr_warn_ratelimited("mt_cpufreq: invalid voltage OPP %d for cluster %d\n",
+				idx, id);
 		FUNC_EXIT(FUNC_LV_API);
 		return 0;
 	}
@@ -315,8 +381,11 @@ unsigned int mt_cpufreq_get_cur_phy_freq_no_lock(enum mt_cpu_dvfs_id id)
 #ifdef CPU_DVFS_NOT_READY
 	return 0;
 #else
-	struct mt_cpu_dvfs *p = id_to_cpu_dvfs(id);
+	struct mt_cpu_dvfs *p = mt_cpufreq_get_ready_dvfs(id);
 	unsigned int freq = 0;
+
+	if (!p || p->idx_opp_tbl < 0 || p->idx_opp_tbl >= p->nr_opp_tbl)
+		return 0;
 
 	FUNC_ENTER(FUNC_LV_LOCAL);
 
@@ -334,8 +403,10 @@ unsigned int mt_cpufreq_get_cur_phy_freq_idx_no_lock(enum mt_cpu_dvfs_id id)
 #ifdef CPU_DVFS_NOT_READY
 	return 0;
 #else
-	struct mt_cpu_dvfs *p = id_to_cpu_dvfs(id);
+	struct mt_cpu_dvfs *p = mt_cpufreq_get_ready_dvfs(id);
 
+	if (!p || p->idx_opp_tbl < 0 || p->idx_opp_tbl >= p->nr_opp_tbl)
+		return 0;
 	return p->idx_opp_tbl;
 #endif
 }

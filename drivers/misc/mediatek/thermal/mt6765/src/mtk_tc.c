@@ -229,28 +229,34 @@ static int read_nvmem_cell(char *cell_name, u8 *buf, int len)
 	struct nvmem_cell *cell;
 	size_t size = 0;
 	u8 *tmp = NULL;
+	int ret;
 
-	if (IS_ERR(buf)) {
+	if (!buf || len <= 0) {
 		tscpu_warn("[%s] buffer fail\n", __func__);
 		return -EINVAL;
 	}
 
 	cell = nvmem_cell_get(tscpu_dev, cell_name);
-	if ((cell == NULL) || (IS_ERR(cell))) {
+	if (IS_ERR_OR_NULL(cell)) {
 		tscpu_warn("[%s] nvmem_cell_get fail\n", __func__);
-		return -EINVAL;
+		return cell ? PTR_ERR(cell) : -ENODEV;
 	}
 
 	tmp = (u8 *)nvmem_cell_read(cell, &size);
-	if ((tmp == NULL) || (size <= 0)) {
+	nvmem_cell_put(cell);
+	if (IS_ERR(tmp)) {
+		ret = PTR_ERR(tmp);
+		tscpu_warn("[%s] nvmem_cell_read error: %d\n", __func__, ret);
+		return ret;
+	}
+	if (!tmp || !size) {
 		tscpu_warn("[%s] nvmem_cell_read error\n", __func__);
+		kfree(tmp);
 		return -EINVAL;
 	}
 
-	nvmem_cell_put(cell);
-
-	if (len < size) {
-		tscpu_warn("[%s] buffer too small(%d<%d)\n",
+	if ((size_t)len < size) {
+		tscpu_warn("[%s] buffer too small(%d<%zu)\n",
 			__func__, len, size);
 		kfree(tmp);
 		return -EINVAL;
