@@ -439,8 +439,9 @@ static const struct of_device_id apgps_of_ids[] = {
 /*****************************************************************************/
 static int gps_emi_mod_init(void)
 {
-	int ret = 0;
-	int err = 0;
+	int ret;
+	bool region_registered = false;
+	bool cdev_added = false;
 
 	GPS_ERR("gps emi mod register begin");
 
@@ -448,49 +449,58 @@ static int gps_emi_mod_init(void)
 
 	devobj = kzalloc(sizeof(*devobj), GFP_KERNEL);
 	if (devobj == NULL) {
-		err = -ENOMEM;
-		ret = -ENOMEM;
-		goto err_out;
+		return -ENOMEM;
 	}
 
 	GPS_ERR("Registering chardev\n");
 	ret = alloc_chrdev_region(&devobj->devno, 0, 1, GPSEMI_DEVNAME);
 	if (ret) {
 		GPS_ERR("alloc_chrdev_region fail: %d\n", ret);
-		err = -ENOMEM;
 		goto err_out;
 	} else {
+		region_registered = true;
 		GPS_ERR("major: %d, minor: %d\n", MAJOR(devobj->devno), MINOR(devobj->devno));
 	}
 	cdev_init(&devobj->chdev, &gps_emi_fops);
 	devobj->chdev.owner = THIS_MODULE;
-	err = cdev_add(&devobj->chdev, devobj->devno, 1);
-	if (err) {
-		GPS_ERR("cdev_add fail: %d\n", err);
+	ret = cdev_add(&devobj->chdev, devobj->devno, 1);
+	if (ret) {
+		GPS_ERR("cdev_add fail: %d\n", ret);
 		goto err_out;
 	}
+	cdev_added = true;
 	devobj->cls = class_create(THIS_MODULE, "gpsemi");
 	if (IS_ERR(devobj->cls)) {
-		GPS_ERR("Unable to create class, err = %d\n", (int)PTR_ERR(devobj->cls));
-	goto err_out;
+		ret = PTR_ERR(devobj->cls);
+		devobj->cls = NULL;
+		GPS_ERR("Unable to create class, err = %d\n", ret);
+		goto err_out;
 	}
 	devobj->dev = device_create(devobj->cls, NULL, devobj->devno, devobj, "gps_emi");
+	if (IS_ERR(devobj->dev)) {
+		ret = PTR_ERR(devobj->dev);
+		devobj->dev = NULL;
+		GPS_ERR("Unable to create device, err = %d\n", ret);
+		goto err_out;
+	}
 
 
 	GPS_ERR("GPS EMI Done\n");
 	return 0;
 
 err_out:
-	if (devobj != NULL) {
-		if (err == 0)
-			cdev_del(&devobj->chdev);
-		if (ret == 0)
-			unregister_chrdev_region(devobj->devno, 1);
+	if (devobj->dev && !IS_ERR(devobj->dev))
+		device_destroy(devobj->cls, devobj->devno);
+	if (devobj->cls && !IS_ERR(devobj->cls))
+		class_destroy(devobj->cls);
+	if (cdev_added)
+		cdev_del(&devobj->chdev);
+	if (region_registered)
+		unregister_chrdev_region(devobj->devno, 1);
+	kfree(devobj);
+	devobj = NULL;
 
-		kfree(devobj);
-		devobj = NULL;
-	}
-	return -1;
+	return ret;
 }
 
 /*****************************************************************************/
@@ -502,10 +512,10 @@ static void gps_emi_mod_exit(void)
 	}
 
 	GPS_ERR("Unregistering chardev\n");
-	cdev_del(&devobj->chdev);
-	unregister_chrdev_region(devobj->devno, 1);
 	device_destroy(devobj->cls, devobj->devno);
 	class_destroy(devobj->cls);
+	cdev_del(&devobj->chdev);
+	unregister_chrdev_region(devobj->devno, 1);
 	kfree(devobj);
 	GPS_ERR("Done\n");
 }

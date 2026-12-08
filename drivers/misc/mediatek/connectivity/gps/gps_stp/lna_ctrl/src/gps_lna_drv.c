@@ -299,14 +299,16 @@ int gps_lna_linux_plat_drv_register(void)
 	int result;
 
 	result = platform_driver_register(&gps_lna_dev_drv);
-	/* if (result) */
 	GPS_INFO_FUNC("platform_driver_register, ret(%d)\n", result);
+	if (result)
+		return result;
 
 	result = driver_create_file(&gps_lna_dev_drv.driver, &driver_attr_flag);
-	/* if (result) */
 	GPS_INFO_FUNC("driver_create_file, ret(%d)\n", result);
+	if (result)
+		platform_driver_unregister(&gps_lna_dev_drv);
 
-	return 0;
+	return result;
 }
 
 int gps_lna_linux_plat_drv_unregister(void)

@@ -5,9 +5,11 @@
 #include <linux/init.h>
 #include <linux/module.h>
 #include <linux/types.h>
+#include <linux/atomic.h>
 #include <linux/kernel.h>
 #include <linux/fs.h>
 #include <linux/cdev.h>
+#include <linux/io.h>
 #include <linux/sched.h>
 #include <linux/device.h>
 #include <linux/mutex.h>
@@ -139,7 +141,8 @@ static struct cdev GPS2_cdev;
 
 static struct wakeup_source *gps_wake_lock_ptr;
 const char gps_wake_lock_name[] = "gpswakelock";
-static unsigned char wake_lock_acquired;   /* default: 0 */
+static DEFINE_MUTEX(gps_wake_lock_mutex);
+static bool wake_lock_acquired;
 
 #if (defined(CONFIG_MTK_GMO_RAM_OPTIMIZE) && !defined(CONFIG_MTK_ENG_BUILD))
 #define STP_GPS_BUFFER_SIZE 2048
@@ -153,7 +156,7 @@ struct semaphore fwctl_mtx;
 
 static DECLARE_WAIT_QUEUE_HEAD(GPS_wq);
 static DECLARE_WAIT_QUEUE_HEAD(GPS_rst_wq);
-static int flag;
+static atomic_t flag = ATOMIC_INIT(0);
 static int rstflag;
 static int rst_listening_flag;
 static int rst_happened_or_gps_close_flag;
@@ -212,25 +215,32 @@ static enum gps_ctrl_status_enum GPS_ctrl_status_change_to(enum gps_ctrl_status_
 
 static void GPS_event_cb(void);
 
-static void gps_hold_wake_lock(int hold)
+static bool gps_hold_wake_lock(int hold)
 {
+	bool acquired;
+
+	mutex_lock(&gps_wake_lock_mutex);
 	if (hold == 1) {
 		if (!wake_lock_acquired) {
-			GPS_DBG_FUNC("acquire gps wake_lock acquired = %d\n", wake_lock_acquired);
+			GPS_DBG_FUNC("acquire gps wake_lock acquired = 0\n");
 			__pm_stay_awake(gps_wake_lock_ptr);
-			wake_lock_acquired = 1;
+			wake_lock_acquired = true;
 		} else {
-			GPS_DBG_FUNC("acquire gps wake_lock acquired = %d (do nothing)\n", wake_lock_acquired);
+			GPS_DBG_FUNC("acquire gps wake_lock acquired = 1 (do nothing)\n");
 		}
 	} else if (hold == 0) {
 		if (wake_lock_acquired) {
-			GPS_DBG_FUNC("release gps wake_lock acquired = %d\n", wake_lock_acquired);
+			GPS_DBG_FUNC("release gps wake_lock acquired = 1\n");
 			__pm_relax(gps_wake_lock_ptr);
-			wake_lock_acquired = 0;
+			wake_lock_acquired = false;
 		} else {
-			GPS_DBG_FUNC("release gps wake_lock acquired = %d (do nothing)\n", wake_lock_acquired);
+			GPS_DBG_FUNC("release gps wake_lock acquired = 0 (do nothing)\n");
 		}
 	}
+	acquired = wake_lock_acquired;
+	mutex_unlock(&gps_wake_lock_mutex);
+
+	return acquired;
 }
 
 bool rtc_GPS_low_power_detected(void)
@@ -250,6 +260,9 @@ ssize_t GPS_write(struct file *filp, const char __user *buf, size_t count, loff_
 {
 	int retval = 0;
 	int written = 0;
+
+	if (!count)
+		return 0;
 
 	down(&wr_mtx);
 
@@ -310,6 +323,9 @@ ssize_t GPS_read(struct file *filp, char __user *buf, size_t count, loff_t *f_po
 	long val = 0;
 	int retval;
 
+	if (!count)
+		return 0;
+
 	down(&rd_mtx);
 
     /* pr_debug("GPS_read(): count %d pos %lld\n", count, *f_pos); */
@@ -341,8 +357,8 @@ ssize_t GPS_read(struct file *filp, char __user *buf, size_t count, loff_t *f_po
 			goto OUT;
 		}
 
-		val = wait_event_interruptible(GPS_wq, flag != 0);
-		flag = 0;
+		val = wait_event_interruptible(GPS_wq, atomic_read(&flag) != 0);
+		atomic_xchg(&flag, 0);
 
 #if GPS_DEBUG_TRACE_GPIO
 		mtk_wcn_stp_debug_gpio_assert(IDX_GPS_RX, DBG_TIE_LOW);
@@ -829,17 +845,25 @@ long GPS_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	case COMBO_IOC_D1_EFUSE_GET:
 #if defined(CONFIG_MACH_MT6735)
 		do {
-			char *addr = ioremap(0x10206198, 0x4);
+			void __iomem *addr = ioremap(0x10206198, 0x4);
 
-			retval = *(unsigned int *)addr;
+			if (!addr) {
+				retval = -ENOMEM;
+				break;
+			}
+			retval = readl(addr);
 			GPS_DBG_FUNC("D1 efuse (0x%x)\n", retval);
 			iounmap(addr);
 		} while (0);
 #elif defined(CONFIG_MACH_MT6763)
 		do {
-			char *addr = ioremap(0x11f10048, 0x4);
+			void __iomem *addr = ioremap(0x11f10048, 0x4);
 
-			retval = *(unsigned int *)addr;
+			if (!addr) {
+				retval = -ENOMEM;
+				break;
+			}
+			retval = readl(addr);
 			GPS_DBG_FUNC("6763 efuse (0x%x)\n", retval);
 			iounmap(addr);
 		} while (0);
@@ -879,16 +903,14 @@ long GPS_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		break;
 	case COMBO_IOC_TAKE_GPS_WAKELOCK:
 		GPS_INFO_FUNC("Ioctl to take gps wakelock\n");
-		gps_hold_wake_lock(1);
-		if (wake_lock_acquired == 1)
+		if (gps_hold_wake_lock(1))
 			retval = 0;
 		else
 			retval = -EAGAIN;
 		break;
 	case COMBO_IOC_GIVE_GPS_WAKELOCK:
 		GPS_INFO_FUNC("Ioctl to give gps wakelock\n");
-		gps_hold_wake_lock(0);
-		if (wake_lock_acquired == 0)
+		if (!gps_hold_wake_lock(0))
 			retval = 0;
 		else
 			retval = -EAGAIN;
@@ -924,26 +946,29 @@ long GPS_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		break;
 	case COMBO_IOC_GPS_GET_MD_STATUS:
 		if (md_status_addr != 0) {
-			do {
-				char *addr = ioremap((phys_addr_t)md_status_addr, 0x4);
+			void __iomem *addr = ioremap((phys_addr_t)md_status_addr, 0x4);
 
-				md2gps_status = *(unsigned int *)addr;
-				GPS_INFO_FUNC("MD2GPS_REG (0x%x), md2gps_status=0x%x\n",
-					md_status_addr, md2gps_status);
-				if (copy_to_user((int __user *)arg, &md2gps_status, sizeof(md2gps_status)))
-					retval = -EFAULT;
-				iounmap(addr);
-			} while (0);
+			if (!addr) {
+				retval = -ENOMEM;
+				break;
+			}
+			md2gps_status = readl(addr);
+			GPS_INFO_FUNC("MD2GPS_REG (0x%x), md2gps_status=0x%x\n",
+				md_status_addr, md2gps_status);
+			if (copy_to_user((int __user *)arg, &md2gps_status,
+					sizeof(md2gps_status)))
+				retval = -EFAULT;
+			iounmap(addr);
 		} else {
 			retval = -EFAULT;
 			GPS_ERR_FUNC("Can't get MD2GPS_REG in this platform\n");
 		}
 		break;
 	case COMBO_IOC_GPS_GET_BOOT_TIME:
-		if (arg == 0)
+		if (!arg) {
 			retval = -EINVAL;
-		else
-			retval = 0;
+			break;
+		}
 		local_irq_save(flags);
 		#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
 		gps_boot_time.now_time = ktime_get_boottime_ns();
@@ -957,8 +982,9 @@ long GPS_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			GPS_ERR_FUNC("COMBO_IOC_GPS_GET_BOOT_TIME: copy_to_user error");
 			retval = -EFAULT;
 		}
-		GPS_ERR_FUNC("COMBO_IOC_GPS_GET_BOOT_TIME now_time = %d,arch_counter = %d",
-			gps_boot_time.now_time, gps_boot_time.arch_counter);
+		GPS_ERR_FUNC("COMBO_IOC_GPS_GET_BOOT_TIME now_time = %lld,arch_counter = %llu",
+			(long long)gps_boot_time.now_time,
+			(unsigned long long)gps_boot_time.arch_counter);
 		break;
 	default:
 		retval = -EFAULT;
@@ -988,7 +1014,7 @@ static void gps_cdev_rst_cb(ENUM_WMTDRV_TYPE_T src,
 	ENUM_WMTRSTMSG_TYPE_T rst_msg;
 
 	GPS_DBG_FUNC("sizeof(ENUM_WMTRSTMSG_TYPE_T) = %zd\n", sizeof(ENUM_WMTRSTMSG_TYPE_T));
-	if (sz <= sizeof(ENUM_WMTRSTMSG_TYPE_T)) {
+	if (sz == sizeof(ENUM_WMTRSTMSG_TYPE_T)) {
 		memcpy((char *)&rst_msg, (char *)buf, sz);
 		GPS_DBG_FUNC("src = %d, dst = %d, type = %d, buf = 0x%x sz = %d, max = %d\n", src,
 			      dst, type, rst_msg, sz, WMTRSTMSG_RESET_MAX);
@@ -1103,6 +1129,14 @@ static int GPS_open(struct inode *inode, struct file *file)
 #endif
 	if (mtk_wcn_wmt_func_on(WMTDRV_TYPE_GPS) == MTK_WCN_BOOL_FALSE) {
 		GPS_WARN_FUNC("WMT turn on GPS fail!\n");
+#ifdef MTK_GENERIC_HAL
+		if (IS_ERR(g_gps_lna_pinctrl_ptr))
+			gps_lna_pin_ctrl(GPS_DATA_LINK_ID0, false, false);
+#else
+#ifdef CONFIG_GPS_CTRL_LNA_SUPPORT
+		gps_lna_pin_ctrl(GPS_DATA_LINK_ID0, false, false);
+#endif
+#endif
 		return -ENODEV;
 	}
 
@@ -1123,8 +1157,17 @@ static int GPS_open(struct inode *inode, struct file *file)
 		mtk_wcn_stp_register_event_cb(GPS_TASK_INDX, GPS_event_cb);
 	} else {
 		GPS_ERR_FUNC("STP is not ready, Cannot open GPS Devices\n\r");
-
-		/*return error code */
+		mtk_wcn_wmt_msgcb_unreg(WMTDRV_TYPE_GPS);
+		if (mtk_wcn_wmt_func_off(WMTDRV_TYPE_GPS) == MTK_WCN_BOOL_FALSE)
+			GPS_WARN_FUNC("WMT turn off GPS after failed open failed!\n");
+#ifdef MTK_GENERIC_HAL
+		if (IS_ERR(g_gps_lna_pinctrl_ptr))
+			gps_lna_pin_ctrl(GPS_DATA_LINK_ID0, false, false);
+#else
+#ifdef CONFIG_GPS_CTRL_LNA_SUPPORT
+		gps_lna_pin_ctrl(GPS_DATA_LINK_ID0, false, false);
+#endif
+#endif
 		return -ENODEV;
 	}
 	gps_hold_wake_lock(1);
@@ -1227,7 +1270,7 @@ void GPS_event_cb(void)
 {
 /*    pr_debug("GPS_event_cb()\n");*/
 
-	flag = 1;
+	atomic_set(&flag, 1);
 	wake_up(&GPS_wq);
 }
 
@@ -1245,26 +1288,32 @@ struct class *stpgps2_class;
 static int GPS_init(void)
 {
 	dev_t dev = MKDEV(GPS_major, 0);
-	int cdev_ret = 0;
+	int ret = 0;
+	bool gps_region_registered = false;
+	bool gps_cdev_added = false;
+#ifdef CONFIG_GPS_CTRL_LNA_SUPPORT
+	bool lna_driver_registered = false;
+#endif
 #if WMT_CREATE_NODE_DYNAMIC || REMOVE_MK_NODE
 	struct device *stpgps_dev = NULL;
 #endif
 #ifdef MTK_GENERIC_HAL
 	dev_t dev2 = MKDEV(GPS_major, 1);
-	int cdev2_ret = 0;
+	bool gps2_region_registered = false;
+	bool gps2_cdev_added = false;
 #if WMT_CREATE_NODE_DYNAMIC || REMOVE_MK_NODE
 	struct device *stpgps2_dev = NULL;
 #endif
 #else
 #ifdef CONFIG_GPSL5_SUPPORT
 	dev_t dev2 = MKDEV(GPS_major, 1);
-	int cdev2_ret = 0;
+	bool gps2_region_registered = false;
+	bool gps2_cdev_added = false;
 #if WMT_CREATE_NODE_DYNAMIC || REMOVE_MK_NODE
 	struct device *stpgps2_dev = NULL;
 #endif
 #endif
 #endif
-	int alloc_ret = 0;
 
 	mutex_lock(&gps_init_lock);
 	if (gps_initialized) {
@@ -1275,80 +1324,104 @@ static int GPS_init(void)
 	md_status_addr = 0;
 
 #ifdef CONFIG_GPS_CTRL_LNA_SUPPORT
-	gps_lna_linux_plat_drv_register();
+	ret = gps_lna_linux_plat_drv_register();
+	if (ret)
+		goto error;
+	lna_driver_registered = true;
 #endif
 
 	/*static allocate chrdev */
-	alloc_ret = register_chrdev_region(dev, 1, GPS_DRIVER_NAME);
-	if (alloc_ret) {
+	ret = register_chrdev_region(dev, GPS_devs, GPS_DRIVER_NAME);
+	if (ret) {
 		pr_info("fail to register chrdev\n");
-		mutex_unlock(&gps_init_lock);
-		return alloc_ret;
+		goto error;
 	}
+	gps_region_registered = true;
 
 	cdev_init(&GPS_cdev, &GPS_fops);
 	GPS_cdev.owner = THIS_MODULE;
 
-	cdev_ret = cdev_add(&GPS_cdev, dev, GPS_devs);
-	if (cdev_ret)
+	ret = cdev_add(&GPS_cdev, dev, GPS_devs);
+	if (ret)
 		goto error;
+	gps_cdev_added = true;
 #if WMT_CREATE_NODE_DYNAMIC || REMOVE_MK_NODE
 
 	stpgps_class = class_create(THIS_MODULE, "stpgps");
-	if (IS_ERR(stpgps_class))
+	if (IS_ERR(stpgps_class)) {
+		ret = PTR_ERR(stpgps_class);
+		stpgps_class = NULL;
 		goto error;
+	}
 	stpgps_dev = device_create(stpgps_class, NULL, dev, NULL, "stpgps");
-	if (IS_ERR(stpgps_dev))
+	if (IS_ERR(stpgps_dev)) {
+		ret = PTR_ERR(stpgps_dev);
+		stpgps_dev = NULL;
 		goto error;
+	}
 #endif
 #ifdef MTK_GENERIC_HAL
 	/*static allocate chrdev */
-	alloc_ret = register_chrdev_region(dev2, 1, GPS2_DRIVER_NAME);
-	if (alloc_ret) {
+	ret = register_chrdev_region(dev2, GPS2_devs, GPS2_DRIVER_NAME);
+	if (ret) {
 		pr_info("fail to register chrdev\n");
-		mutex_unlock(&gps_init_lock);
-		return alloc_ret;
+		goto error;
 	}
+	gps2_region_registered = true;
 
 	cdev_init(&GPS2_cdev, &GPS2_fops);
 	GPS2_cdev.owner = THIS_MODULE;
 
-	cdev2_ret = cdev_add(&GPS2_cdev, dev2, GPS2_devs);
-	if (cdev2_ret)
+	ret = cdev_add(&GPS2_cdev, dev2, GPS2_devs);
+	if (ret)
 		goto error;
+	gps2_cdev_added = true;
 #if WMT_CREATE_NODE_DYNAMIC || REMOVE_MK_NODE
 
 	stpgps2_class = class_create(THIS_MODULE, "stpgps2");
-	if (IS_ERR(stpgps2_class))
+	if (IS_ERR(stpgps2_class)) {
+		ret = PTR_ERR(stpgps2_class);
+		stpgps2_class = NULL;
 		goto error;
+	}
 	stpgps2_dev = device_create(stpgps2_class, NULL, dev2, NULL, "stpgps2");
-	if (IS_ERR(stpgps2_dev))
+	if (IS_ERR(stpgps2_dev)) {
+		ret = PTR_ERR(stpgps2_dev);
+		stpgps2_dev = NULL;
 		goto error;
+	}
 #endif
 #else
 #ifdef CONFIG_GPSL5_SUPPORT
 	/*static allocate chrdev */
-	alloc_ret = register_chrdev_region(dev2, 1, GPS2_DRIVER_NAME);
-	if (alloc_ret) {
+	ret = register_chrdev_region(dev2, GPS2_devs, GPS2_DRIVER_NAME);
+	if (ret) {
 		pr_info("fail to register chrdev\n");
-		mutex_unlock(&gps_init_lock);
-		return alloc_ret;
+		goto error;
 	}
+	gps2_region_registered = true;
 
 	cdev_init(&GPS2_cdev, &GPS2_fops);
 	GPS2_cdev.owner = THIS_MODULE;
 
-	cdev2_ret = cdev_add(&GPS2_cdev, dev2, GPS2_devs);
-	if (cdev2_ret)
+	ret = cdev_add(&GPS2_cdev, dev2, GPS2_devs);
+	if (ret)
 		goto error;
+	gps2_cdev_added = true;
 #if WMT_CREATE_NODE_DYNAMIC || REMOVE_MK_NODE
 
 	stpgps2_class = class_create(THIS_MODULE, "stpgps2");
-	if (IS_ERR(stpgps2_class))
+	if (IS_ERR(stpgps2_class)) {
+		ret = PTR_ERR(stpgps2_class);
+		stpgps2_class = NULL;
 		goto error;
+	}
 	stpgps2_dev = device_create(stpgps2_class, NULL, dev2, NULL, "stpgps2");
-	if (IS_ERR(stpgps2_dev))
+	if (IS_ERR(stpgps2_dev)) {
+		ret = PTR_ERR(stpgps2_dev);
+		stpgps2_dev = NULL;
 		goto error;
+	}
 #endif
 #endif
 #endif
@@ -1361,6 +1434,7 @@ static int GPS_init(void)
 #endif
 	if (!gps_wake_lock_ptr) {
 		pr_info("%s %d: init gps wakeup source fail!", __func__, __LINE__);
+		ret = -ENOMEM;
 		goto error;
 	}
 
@@ -1390,6 +1464,7 @@ static int GPS_init(void)
 	sema_init(&lna_mtx, 1);
 	if (!gps2_wake_lock_ptr) {
 		pr_info("%s %d: init gps2 wakeup source fail!", __func__, __LINE__);
+		ret = -ENOMEM;
 		goto error;
 	}
 #else
@@ -1409,6 +1484,7 @@ static int GPS_init(void)
 	sema_init(&lna_mtx, 1);
 	if (!gps2_wake_lock_ptr) {
 		pr_info("%s %d: init gps2 wakeup source fail!", __func__, __LINE__);
+		ret = -ENOMEM;
 		goto error;
 	}
 #endif
@@ -1423,25 +1499,25 @@ static int GPS_init(void)
 error:
 
 #if WMT_CREATE_NODE_DYNAMIC || REMOVE_MK_NODE
-	if (!IS_ERR(stpgps_dev))
+	if (stpgps_dev && !IS_ERR(stpgps_dev))
 		device_destroy(stpgps_class, dev);
-	if (!IS_ERR(stpgps_class)) {
+	if (stpgps_class && !IS_ERR(stpgps_class)) {
 		class_destroy(stpgps_class);
 		stpgps_class = NULL;
 	}
 
 #ifdef MTK_GENERIC_HAL
-	if (!IS_ERR(stpgps2_dev))
+	if (stpgps2_dev && !IS_ERR(stpgps2_dev))
 		device_destroy(stpgps2_class, dev2);
-	if (!IS_ERR(stpgps2_class)) {
+	if (stpgps2_class && !IS_ERR(stpgps2_class)) {
 		class_destroy(stpgps2_class);
 		stpgps2_class = NULL;
 	}
 #else
 #ifdef CONFIG_GPSL5_SUPPORT
-	if (!IS_ERR(stpgps2_dev))
+	if (stpgps2_dev && !IS_ERR(stpgps2_dev))
 		device_destroy(stpgps2_class, dev2);
-	if (!IS_ERR(stpgps2_class)) {
+	if (stpgps2_class && !IS_ERR(stpgps2_class)) {
 		class_destroy(stpgps2_class);
 		stpgps2_class = NULL;
 	}
@@ -1449,19 +1525,18 @@ error:
 #endif
 
 #endif
-	if (cdev_ret == 0)
+	if (gps_cdev_added)
 		cdev_del(&GPS_cdev);
 #ifdef MTK_GENERIC_HAL
-	if (cdev2_ret == 0)
+	if (gps2_cdev_added)
 		cdev_del(&GPS2_cdev);
 #else
 #ifdef CONFIG_GPSL5_SUPPORT
-	if (cdev2_ret == 0)
+	if (gps2_cdev_added)
 		cdev_del(&GPS2_cdev);
 #endif
 #endif
-	if (alloc_ret == 0) {
-		unregister_chrdev_region(dev, GPS_devs);
+	if (gps2_region_registered) {
 #ifdef MTK_GENERIC_HAL
 		unregister_chrdev_region(dev2, GPS2_devs);
 #else
@@ -1470,9 +1545,32 @@ error:
 #endif
 #endif
 	}
+	if (gps_region_registered)
+		unregister_chrdev_region(dev, GPS_devs);
+	if (gps_wake_lock_ptr) {
+		wakeup_source_unregister(gps_wake_lock_ptr);
+		gps_wake_lock_ptr = NULL;
+	}
+#ifdef MTK_GENERIC_HAL
+	if (gps2_wake_lock_ptr) {
+		wakeup_source_unregister(gps2_wake_lock_ptr);
+		gps2_wake_lock_ptr = NULL;
+	}
+#else
+#ifdef CONFIG_GPSL5_SUPPORT
+	if (gps2_wake_lock_ptr) {
+		wakeup_source_unregister(gps2_wake_lock_ptr);
+		gps2_wake_lock_ptr = NULL;
+	}
+#endif
+#endif
+#ifdef CONFIG_GPS_CTRL_LNA_SUPPORT
+	if (lna_driver_registered)
+		gps_lna_linux_plat_drv_unregister();
+#endif
 
 	mutex_unlock(&gps_init_lock);
-	return -1;
+	return ret;
 }
 
 static void GPS_exit(void)
@@ -1525,12 +1623,16 @@ static void GPS_exit(void)
 #ifdef CONFIG_GPS_CTRL_LNA_SUPPORT
 	gps_lna_linux_plat_drv_unregister();
 #endif
+	gps_hold_wake_lock(0);
 	wakeup_source_unregister(gps_wake_lock_ptr);
+	gps_wake_lock_ptr = NULL;
 #ifdef MTK_GENERIC_HAL
 	wakeup_source_unregister(gps2_wake_lock_ptr);
+	gps2_wake_lock_ptr = NULL;
 #else
 #ifdef CONFIG_GPSL5_SUPPORT
 	wakeup_source_unregister(gps2_wake_lock_ptr);
+	gps2_wake_lock_ptr = NULL;
 #endif
 #endif
 
@@ -1553,13 +1655,19 @@ EXPORT_SYMBOL(mtk_wcn_stpgps_drv_exit);
 /*****************************************************************************/
 static int __init gps_mod_init(void)
 {
-	int ret = 0;
+	int ret;
 
-	mtk_wcn_stpgps_drv_init();
+	ret = mtk_wcn_stpgps_drv_init();
+	if (ret)
+		return ret;
 	#ifdef CONFIG_MTK_GPS_EMI
-	mtk_gps_emi_init();
+	ret = mtk_gps_emi_init();
+	if (ret) {
+		mtk_wcn_stpgps_drv_exit();
+		return ret;
+	}
 	#endif
-	return ret;
+	return 0;
 }
 
 /*****************************************************************************/
