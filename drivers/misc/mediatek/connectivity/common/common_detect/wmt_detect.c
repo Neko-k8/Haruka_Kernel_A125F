@@ -13,6 +13,7 @@
 */
 
 #include <mtk_wcn_cmb_stub.h>
+#include <linux/errno.h>
 #include <linux/platform_device.h>
 
 #ifdef DFT_TAG
@@ -133,7 +134,7 @@ static long wmt_detect_unlocked_ioctl(struct file *filp, unsigned int cmd, unsig
 
 	default:
 		WMT_DETECT_PR_WARN("unknown cmd (%d)\n", cmd);
-		retval = 0;
+		retval = -ENOTTY;
 		break;
 	}
 	return retval;

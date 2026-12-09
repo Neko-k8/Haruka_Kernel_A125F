@@ -22,7 +22,6 @@
 ********************************************************************************
 */
 
-#define STP_SDIO_TXPERFDBG 1	/* depends on STP_SDIO_DBG_SUPPORT */
 #define STP_SDIO_OWNBACKDBG 1	/* depends on STP_SDIO_DBG_SUPPORT */
 #define STP_SDIO_NEW_IRQ_HANDLER 1
 
@@ -173,13 +172,14 @@ MTK_WCN_STP_SDIO_HIF_INFO *const gp_info = &g_stp_sdio_host_info;
 /* STP-SDIO probe count (not support multiple probe and hosts) */
 UINT32 g_stp_sdio_host_count;
 
+static struct timespec64 old = {0};
+#define TX_NO_ACK_TIMEOUT_ASSERT 5 /* tx no ack timeout assert, unit:second*/
+
 #if STP_SDIO_DBG_SUPPORT && STP_SDIO_RXDBG
 #define STP_SDIO_RXDBG_PROCNAME "driver/stp_sdio_rxdbg"
 static struct proc_dir_entry *gStpSdioRxDbgEntry;
 static INT32 stp_sdio_rxdbg_cnt;
 static struct stp_sdio_rxdbg stp_sdio_rxdbg_buffer[STP_SDIO_RXDBG_COUNT];
-static struct timespec64 old = {0};
-#define TX_NO_ACK_TIMEOUT_ASSERT 5 /* tx no ack timeout assert, unit:second*/
 
 static ssize_t stp_sdio_rxdbg_read(struct file *filp, char __user *buf, size_t count, loff_t *f_pos);
 static ssize_t stp_sdio_rxdbg_write(struct file *filp, const char __user *buf, size_t count,
@@ -1767,8 +1767,10 @@ static VOID stp_sdio_tx_wkr(struct work_struct *work)
 	UINT32 idx;
 	MTK_WCN_STP_SDIO_PKT_BUF *pb;
 	struct timeval now;
+#if STP_SDIO_DBG_SUPPORT && STP_SDIO_TXDBG
 	UINT64 ts;
 	ULONG nsec;
+#endif
 
 	p_info = container_of(work, MTK_WCN_STP_SDIO_HIF_INFO, tx_work);
 	ret = HIF_SDIO_ERR_SUCCESS;
@@ -1971,8 +1973,10 @@ static VOID stp_sdio_tx_wkr(struct work_struct *work)
 	UINT32 idx;
 	MTK_WCN_STP_SDIO_PKT_BUF *pb;
 	struct timespec64 now;
+#if STP_SDIO_DBG_SUPPORT && STP_SDIO_TXDBG
 	UINT64 ts;
 	ULONG nsec;
+#endif
 
 	p_info = container_of(work, MTK_WCN_STP_SDIO_HIF_INFO, tx_work);
 	ret = HIF_SDIO_ERR_SUCCESS;
@@ -3024,6 +3028,18 @@ INT32 stp_sdio_rxdbg_remove(VOID)
 }
 #endif
 
+VOID stp_sdio_dump_info(MTK_WCN_STP_SDIO_HIF_INFO *p_info)
+{
+	STPSDIO_PR_INFO("stp_is_ready(%d) irq_pending(%d) tx_packet_num(%d) rx_pkt_len(%d)\n",
+			mtk_wcn_stp_is_ready(), p_info->irq_pending,
+			p_info->firmware_info.tx_packet_num, p_info->rx_pkt_len);
+	STPSDIO_PR_INFO("sleep_flag(%d) wakeup_flag(%d) awake_flag(%d) txwkr_flag(%d)\n",
+			p_info->sleep_flag, p_info->wakeup_flag, p_info->awake_flag, p_info->txwkr_flag);
+	STPSDIO_PR_INFO("wr_idx(%d), rd_idx(%d), full_flag(%d), tx_fifo_size(%d)\n",
+			atomic_read(&p_info->pkt_buf.wr_idx), atomic_read(&p_info->pkt_buf.rd_idx),
+			p_info->pkt_buf.full_flag, p_info->firmware_info.tx_fifo_size);
+}
+
 #if STP_SDIO_DBG_SUPPORT && (STP_SDIO_TXDBG || STP_SDIO_TXPERFDBG)
 
 static VOID stp_sdio_txperf_dump(VOID)
@@ -3053,18 +3069,6 @@ static VOID stp_sdio_txperf_dump(VOID)
 		wkr, pkt_num, lmt_cnt);
 
 #endif
-}
-
-VOID stp_sdio_dump_info(MTK_WCN_STP_SDIO_HIF_INFO *p_info)
-{
-	STPSDIO_PR_INFO("stp_is_ready(%d) irq_pending(%d) tx_packet_num(%d) rx_pkt_len(%d)\n",
-			mtk_wcn_stp_is_ready(), p_info->irq_pending,
-			p_info->firmware_info.tx_packet_num, p_info->rx_pkt_len);
-	STPSDIO_PR_INFO("sleep_flag(%d) wakeup_flag(%d) awake_flag(%d) txwkr_flag(%d)\n",
-			p_info->sleep_flag, p_info->wakeup_flag, p_info->awake_flag, p_info->txwkr_flag);
-	STPSDIO_PR_INFO("wr_idx(%d), rd_idx(%d), full_flag(%d), tx_fifo_size(%d)\n",
-			atomic_read(&p_info->pkt_buf.wr_idx), atomic_read(&p_info->pkt_buf.rd_idx),
-			p_info->pkt_buf.full_flag, p_info->firmware_info.tx_fifo_size);
 }
 
 VOID stp_sdio_txdbg_dump(VOID)
@@ -3215,13 +3219,58 @@ ssize_t stp_sdio_txdbg_write(struct file *filp, const char __user *buf, size_t c
 }
 
 /*!
- * \brief /proc debug read interface and dump tx dbg information
+ * \brief /proc initial procedures. Initialize global debugging information.
  *
- * \details Dump all tx debug information to console.
+ * \details Setup entry for /proc debugging for tx
  *
  * \retval 0 success
  */
-ssize_t stp_sdio_own_read(struct file *filp, char __user *buf, size_t count, loff_t *f_pos)
+INT32 stp_sdio_txdbg_setup(VOID)
+{
+	gStpSdioTxDbgEntry = proc_create(STP_SDIO_TXDBG_PROCNAME, 0644, NULL, &stp_sdio_txdbg_fops);
+	if (gStpSdioTxDbgEntry == NULL) {
+		pr_warn(DFT_TAG "Unable to create /proc entry\n\r");
+		return -1;
+	}
+
+#if STP_SDIO_TXPERFDBG
+	stp_sdio_txperf_worker_cnt = 0;
+
+	stp_sdio_txperf_fifo_left = 0;
+	stp_sdio_txperf_to_send = 0;
+	stp_sdio_txperf_fifo_lmt_cnt = 0;
+
+	stp_sdio_txperf_txed_pkt_num = 0;
+	stp_sdio_txperf_pkt_num_lmt_cnt = 0;
+#endif
+
+#if STP_SDIO_TXDBG
+	stp_sdio_txdbg_cnt = 0;
+#endif
+
+	return 0;
+}
+
+/*!
+ * \brief /proc de-init procedures.
+ *
+ * \details remove entry for /proc debugging for tx
+ *
+ * \retval 0 success
+ */
+INT32 stp_sdio_txdbg_remove(VOID)
+{
+	if (gStpSdioTxDbgEntry != NULL)
+		proc_remove(gStpSdioTxDbgEntry);
+
+	return 0;
+}
+
+#endif				/* end of STP_SDIO_DBG_SUPPORT && (STP_SDIO_TXDBG || STP_SDIO_TXPERFDBG) */
+
+#if STP_SDIO_DBG_SUPPORT && STP_SDIO_OWNBACKDBG
+
+static ssize_t stp_sdio_own_read(struct file *filp, char __user *buf, size_t count, loff_t *f_pos)
 {
 	if (*f_pos > 0)
 		return 0;
@@ -3229,14 +3278,7 @@ ssize_t stp_sdio_own_read(struct file *filp, char __user *buf, size_t count, lof
 	return 0;
 }
 
-/*!
- * \brief /proc debug write interface. do nothing.
- *
- * \details
- *
- * \retval 0 success
- */
-ssize_t stp_sdio_own_write(struct file *filp, const char __user *buffer, size_t count,
+static ssize_t stp_sdio_own_write(struct file *filp, const char __user *buffer, size_t count,
 			   loff_t *f_pos)
 {
 	ULONG len = count;
@@ -3293,59 +3335,6 @@ ssize_t stp_sdio_own_write(struct file *filp, const char __user *buffer, size_t 
 
 	return len;
 }
-
-
-/*!
- * \brief /proc initial procedures. Initialize global debugging information.
- *
- * \details Setup entry for /proc debugging for tx
- *
- * \retval 0 success
- */
-INT32 stp_sdio_txdbg_setup(VOID)
-{
-	gStpSdioTxDbgEntry = proc_create(STP_SDIO_TXDBG_PROCNAME, 0644, NULL, &stp_sdio_txdbg_fops);
-	if (gStpSdioTxDbgEntry == NULL) {
-		pr_warn(DFT_TAG "Unable to create /proc entry\n\r");
-		return -1;
-	}
-
-#if STP_SDIO_TXPERFDBG
-	stp_sdio_txperf_worker_cnt = 0;
-
-	stp_sdio_txperf_fifo_left = 0;
-	stp_sdio_txperf_to_send = 0;
-	stp_sdio_txperf_fifo_lmt_cnt = 0;
-
-	stp_sdio_txperf_txed_pkt_num = 0;
-	stp_sdio_txperf_pkt_num_lmt_cnt = 0;
-#endif
-
-#if STP_SDIO_TXDBG
-	stp_sdio_txdbg_cnt = 0;
-#endif
-
-	return 0;
-}
-
-/*!
- * \brief /proc de-init procedures.
- *
- * \details remove entry for /proc debugging for tx
- *
- * \retval 0 success
- */
-INT32 stp_sdio_txdbg_remove(VOID)
-{
-	if (gStpSdioTxDbgEntry != NULL)
-		proc_remove(gStpSdioTxDbgEntry);
-
-	return 0;
-}
-
-#endif				/* end of STP_SDIO_DBG_SUPPORT && (STP_SDIO_TXDBG || STP_SDIO_TXPERFDBG) */
-
-#if STP_SDIO_DBG_SUPPORT && STP_SDIO_OWNBACKDBG
 
 /*!
  * \brief /proc initial procedures. Initialize global debugging information.

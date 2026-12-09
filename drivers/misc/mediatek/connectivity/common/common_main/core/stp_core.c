@@ -2465,8 +2465,10 @@ INT32 mtk_wcn_stp_dbg_dump_package(VOID)
 		    mtk_wcn_stp_get_wmt_trg_assert() == 0) {
 			if (mtk_wcn_stp_is_sdio_mode()) {
 				stp_dbg_dmp_print(g_mtkstp_dbg);
+#if STP_SDIO_DBG_SUPPORT && (STP_SDIO_TXDBG || STP_SDIO_TXPERFDBG)
 				STP_INFO_FUNC("STP_SDIO TX data dump start\n");
 				stp_sdio_txdbg_dump();
+#endif
 			} else {
 				mtk_wcn_consys_stp_btif_logger_ctrl(BTIF_DUMP_BTIF_REG);
 				mtk_wcn_consys_stp_btif_logger_ctrl(BTIF_DUMP_LOG);

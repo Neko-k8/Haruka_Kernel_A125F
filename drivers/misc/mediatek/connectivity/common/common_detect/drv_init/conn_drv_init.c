@@ -17,6 +17,8 @@
 #endif
 #define DFT_TAG         "[WCN-MOD-INIT]"
 
+#include <linux/mutex.h>
+
 #include "wmt_detect.h"
 #include "conn_drv_init.h"
 #include "common_drv_init.h"
@@ -30,18 +32,27 @@ int do_connectivity_driver_init(int chip_id)
 	int i_ret = 0;
 	int tmp_ret = 0;
 	static int init_before;
+	static int init_result;
+	static DEFINE_MUTEX(init_lock);
 
 	/* To avoid invoking more than once.*/
-	if (init_before)
-		return 0;
+	mutex_lock(&init_lock);
+	if (init_before) {
+		i_ret = init_result;
+		mutex_unlock(&init_lock);
+		return i_ret;
+	}
 	init_before = 1;
 
 	tmp_ret = do_common_drv_init(chip_id);
 	i_ret += tmp_ret;
 	if (tmp_ret) {
 		WMT_DETECT_PR_ERR("do common driver not ready, ret:%d\n abort!\n", tmp_ret);
+		init_result = i_ret;
+		mutex_unlock(&init_lock);
 		return i_ret;
 	}
+
 
 	tmp_ret = do_bluetooth_drv_init(chip_id);
 	i_ret += tmp_ret;
@@ -63,5 +74,7 @@ int do_connectivity_driver_init(int chip_id)
 	if (tmp_ret)
 		WMT_DETECT_PR_ERR("do wlan module init failed, ret:%d\n", tmp_ret);
 
+	init_result = i_ret;
+	mutex_unlock(&init_lock);
 	return i_ret;
 }

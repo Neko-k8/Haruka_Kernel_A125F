@@ -862,7 +862,7 @@ LONG WMT_unlocked_ioctl(struct file *filp, UINT32 cmd, ULONG arg)
 			pBuffer = kmalloc(NAME_MAX + 1, GFP_KERNEL);
 			if (!pBuffer) {
 				WMT_ERR_FUNC("pBuffer kmalloc memory fail\n");
-				return 0;
+				return -ENOMEM;
 			}
 			if (copy_from_user(pBuffer, (PVOID)arg, NAME_MAX)) {
 				iRet = -EFAULT;
@@ -1092,7 +1092,7 @@ LONG WMT_unlocked_ioctl(struct file *filp, UINT32 cmd, ULONG arg)
 					pBuffer = kmalloc(NAME_MAX + 1, GFP_KERNEL);
 					if (!pBuffer) {
 						WMT_ERR_FUNC("pBuffer kmalloc memory fail\n");
-						return 0;
+						return -ENOMEM;
 					}
 
 					osal_strcpy(pBuffer, "MT662x f/w coredump start-");
@@ -1308,7 +1308,7 @@ LONG WMT_unlocked_ioctl(struct file *filp, UINT32 cmd, ULONG arg)
 			pBuf = kmalloc(DYNAMIC_DUMP_BUF + 1, GFP_KERNEL);
 			if (!pBuf) {
 				WMT_ERR_FUNC("pBuf kmalloc memory fail\n");
-				return 0;
+				return -ENOMEM;
 			}
 			if (copy_from_user(pBuf, (PVOID)arg, DYNAMIC_DUMP_BUF)) {
 				iRet = -EFAULT;

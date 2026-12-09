@@ -62,7 +62,6 @@
 #define FAILURE 1
 /* fifo size in elements (bytes) */
 #define FIFO_SIZE   1024
-#define WAIT_TIMEOUT  10000 /*milliseconds */
 /* Lock to maintain orderly insertion of elements into kfifo */
 static DEFINE_MUTEX(ncm_lock);
 
@@ -135,6 +134,7 @@ EXPORT_SYMBOL(kfifo_status);
  */
 void insert_data_kfifo(struct work_struct *pwork) {
 	struct knox_socket_metadata *knox_socket_metadata;
+	bool queued = false;
 
 	knox_socket_metadata = container_of(pwork, struct knox_socket_metadata, work_kfifo);
 	if (IS_ERR(knox_socket_metadata)) {
@@ -147,18 +147,18 @@ void insert_data_kfifo(struct work_struct *pwork) {
 		goto err;
 	}
 
-	if (kfifo_initialized(&knox_sock_info)) {
+	if (check_ncm_flag() && kfifo_initialized(&knox_sock_info)) {
 		if (kfifo_is_full(&knox_sock_info)) {
 			NCM_LOGD("The kfifo is full and need to free it \n");
-			kfree(knox_socket_metadata);
 		} else {
-			kfifo_in(&knox_sock_info, knox_socket_metadata, 1);
-			kfree(knox_socket_metadata);
+			queued = kfifo_in(&knox_sock_info,
+					  knox_socket_metadata, 1) == 1;
 		}
-	} else {
-		kfree(knox_socket_metadata);
 	}
+	kfree(knox_socket_metadata);
 	mutex_unlock(&ncm_lock);
+	if (queued)
+		wake_up_interruptible(&ncm_wq);
 	return;
 
 	err:
@@ -202,27 +202,27 @@ static int is_system_server(void) {
 
 /* The function is used to intialize the kfifo */
 static void initialize_kfifo(void) {
-	INIT_KFIFO(knox_sock_info);
-	if (kfifo_initialized(&knox_sock_info)) {
-		NCM_LOGD("The kfifo for knox ncm has been initialized \n");
-		init_waitqueue_head(&ncm_wq);
-	}
+	mutex_lock(&ncm_lock);
+	kfifo_reset(&knox_sock_info);
+	mutex_unlock(&ncm_lock);
+	NCM_LOGD("The kfifo for knox ncm has been initialized\n");
 }
 
 /* The function is used to create work queue */
-static void initialize_ncmworkqueue(void) {
+static int initialize_ncmworkqueue(void) {
 	if (!eWq) {
 		NCM_LOGD("ewq..Single Thread created\r\n");
 		eWq = create_workqueue("ncmworkqueue");
 	}
+	return eWq ? 0 : -ENOMEM;
 }
 
 /* The function is ued to free the kfifo */
 static void free_kfifo(void) {
-	if (kfifo_status()) {
-		NCM_LOGD("The kfifo for knox ncm which was intialized is freed \n");
-		kfifo_free(&knox_sock_info);
-	}
+	mutex_lock(&ncm_lock);
+	kfifo_reset(&knox_sock_info);
+	mutex_unlock(&ncm_lock);
+	NCM_LOGD("The kfifo for knox ncm has been reset\n");
 }
 
 /* The function is used to update the flag indicating whether the feature has been enabled or not */
@@ -571,7 +571,9 @@ static unsigned int hook_func_ipv6_in_conntrack(void *priv, struct sk_buff *skb,
 }
 
 /* The fuction registers to listen for packets in the post-routing chain to collect detail; */
-static void registerNetfilterHooks(void) {
+static int registerNetfilterHooks(void) {
+	int ret;
+
 	nfho_ipv4_pr_conntrack.hook = hook_func_ipv4_out_conntrack;
 	nfho_ipv4_pr_conntrack.hooknum = NF_INET_POST_ROUTING;
 	nfho_ipv4_pr_conntrack.pf = PF_INET;
@@ -595,11 +597,31 @@ static void registerNetfilterHooks(void) {
 	/* For kernel versin below 4.13
 	nf_register_hook(&nfho_ipv4_pr_conntrack); nf_register_hook(&nfho_ipv6_pr_conntrack); nf_register_hook(&nfho_ipv4_li_conntrack); nf_register_hook(&nfho_ipv6_li_conntrack); */
 
-	/* For kernel version above 4.13 */
-	nf_register_net_hook(&init_net,&nfho_ipv4_pr_conntrack);
-	nf_register_net_hook(&init_net,&nfho_ipv6_pr_conntrack);
-	nf_register_net_hook(&init_net,&nfho_ipv4_li_conntrack);
-	nf_register_net_hook(&init_net,&nfho_ipv6_li_conntrack);
+	ret = nf_register_net_hook(&init_net, &nfho_ipv4_pr_conntrack);
+	if (ret)
+		return ret;
+
+	ret = nf_register_net_hook(&init_net, &nfho_ipv6_pr_conntrack);
+	if (ret)
+		goto err_ipv4_pr;
+
+	ret = nf_register_net_hook(&init_net, &nfho_ipv4_li_conntrack);
+	if (ret)
+		goto err_ipv6_pr;
+
+	ret = nf_register_net_hook(&init_net, &nfho_ipv6_li_conntrack);
+	if (ret)
+		goto err_ipv4_li;
+
+	return 0;
+
+err_ipv4_li:
+	nf_unregister_net_hook(&init_net, &nfho_ipv4_li_conntrack);
+err_ipv6_pr:
+	nf_unregister_net_hook(&init_net, &nfho_ipv6_pr_conntrack);
+err_ipv4_pr:
+	nf_unregister_net_hook(&init_net, &nfho_ipv4_pr_conntrack);
+	return ret;
 }
 
 /* The function un-registers the netfilter hook */
@@ -730,13 +752,18 @@ static ssize_t ncm_copy_data_user_64(char __user *buf, size_t count)
 	unsigned long copied;
 	int read = 0;
 
+	if (!count)
+		return 0;
+	if (count < sizeof(user_copy))
+		return -EINVAL;
+
 	if (mutex_lock_interruptible(&ncm_lock)) {
 		NCM_LOGE("ncm_copy_data_user failed:Signal interuption \n");
-		return 0;
+		return -ERESTARTSYS;
 	}
-	read = kfifo_out(&knox_sock_info, &kcm, 1);
-	mutex_unlock(&ncm_lock);
-	if (read == 0) {
+	read = kfifo_out_peek(&knox_sock_info, &kcm, 1);
+	if (read != 1) {
+		mutex_unlock(&ncm_lock);
 		return 0;
 	}
 
@@ -764,65 +791,78 @@ static ssize_t ncm_copy_data_user_64(char __user *buf, size_t count)
 
 	memcpy(user_copy.interface_name, kcm.interface_name, sizeof(user_copy.interface_name)-1);
 
-	copied = copy_to_user(buf, &user_copy, sizeof(struct knox_user_socket_metadata));
-	return count;
+	copied = copy_to_user(buf, &user_copy, sizeof(user_copy));
+	if (!copied)
+		read = kfifo_out(&knox_sock_info, &kcm, 1);
+	mutex_unlock(&ncm_lock);
+	if (copied)
+		return -EFAULT;
+	if (read != 1)
+		return -EIO;
+	return sizeof(user_copy);
 }
 #else
 static ssize_t ncm_copy_data_user(char __user *buf, size_t count)
 {
-	struct knox_socket_metadata *kcm = NULL;
+	struct knox_socket_metadata kcm = {0};
 	struct knox_user_socket_metadata user_copy = {0};
 
 	unsigned long copied;
 	int read = 0;
 
+	if (!count)
+		return 0;
+	if (count < sizeof(user_copy))
+		return -EINVAL;
+
 	if (mutex_lock_interruptible(&ncm_lock)) {
 		NCM_LOGE("ncm_copy_data_user failed:Signal interuption \n");
-		return 0;
+		return -ERESTARTSYS;
 	}
-
-	kcm = kzalloc(sizeof (struct knox_socket_metadata), GFP_KERNEL);
-	if (kcm == NULL) {
+	read = kfifo_out_peek(&knox_sock_info, &kcm, 1);
+	if (read != 1) {
 		mutex_unlock(&ncm_lock);
 		return 0;
 	}
 
-	read = kfifo_out(&knox_sock_info, kcm, 1);
+	user_copy.srcport = kcm.srcport;
+	user_copy.dstport = kcm.dstport;
+	user_copy.trans_proto = kcm.trans_proto;
+	user_copy.knox_sent = kcm.knox_sent;
+	user_copy.knox_recv = kcm.knox_recv;
+	user_copy.knox_uid = kcm.knox_uid;
+	user_copy.knox_pid = kcm.knox_pid;
+	user_copy.knox_puid = kcm.knox_puid;
+	user_copy.open_time = kcm.open_time;
+	user_copy.close_time = kcm.close_time;
+	user_copy.knox_uid_dns = kcm.knox_uid_dns;
+	user_copy.knox_ppid = kcm.knox_ppid;
+	user_copy.flow_type = kcm.flow_type;
+
+	memcpy(user_copy.srcaddr, kcm.srcaddr, sizeof(user_copy.srcaddr));
+	memcpy(user_copy.dstaddr, kcm.dstaddr, sizeof(user_copy.dstaddr));
+
+	memcpy(user_copy.process_name, kcm.process_name,
+	       sizeof(user_copy.process_name));
+	memcpy(user_copy.parent_process_name, kcm.parent_process_name,
+	       sizeof(user_copy.parent_process_name));
+
+	memcpy(user_copy.domain_name, kcm.domain_name,
+	       sizeof(user_copy.domain_name) - 1);
+
+	memcpy(user_copy.interface_name, kcm.interface_name,
+	       sizeof(user_copy.interface_name) - 1);
+
+	copied = copy_to_user(buf, &user_copy, sizeof(user_copy));
+	if (!copied)
+		read = kfifo_out(&knox_sock_info, &kcm, 1);
 	mutex_unlock(&ncm_lock);
-	if (read == 0) {
-		kfree(kcm);
-		return 0;
-	}
 
-	user_copy.srcport = kcm->srcport;
-	user_copy.dstport = kcm->dstport;
-	user_copy.trans_proto = kcm->trans_proto;
-	user_copy.knox_sent = kcm->knox_sent;
-	user_copy.knox_recv = kcm->knox_recv;
-	user_copy.knox_uid = kcm->knox_uid;
-	user_copy.knox_pid = kcm->knox_pid;
-	user_copy.knox_puid = kcm->knox_puid;
-	user_copy.open_time = kcm->open_time;
-	user_copy.close_time = kcm->close_time;
-	user_copy.knox_uid_dns = kcm->knox_uid_dns;
-	user_copy.knox_ppid = kcm->knox_ppid;
-	user_copy.flow_type = kcm->flow_type;
-
-	memcpy(user_copy.srcaddr, kcm->srcaddr, sizeof(user_copy.srcaddr));
-	memcpy(user_copy.dstaddr, kcm->dstaddr, sizeof(user_copy.dstaddr));
-
-	memcpy(user_copy.process_name, kcm->process_name, sizeof(user_copy.process_name));
-	memcpy(user_copy.parent_process_name, kcm->parent_process_name, sizeof(user_copy.parent_process_name));
-
-	memcpy(user_copy.domain_name, kcm->domain_name, sizeof(user_copy.domain_name)-1);
-
-	memcpy(user_copy.interface_name, kcm->interface_name, sizeof(user_copy.interface_name)-1);
-
-	copied = copy_to_user(buf, &user_copy, sizeof(struct knox_user_socket_metadata));
-
-	kfree(kcm);
-
-	return count;
+	if (copied)
+		return -EFAULT;
+	if (read != 1)
+		return -EIO;
+	return sizeof(user_copy);
 }
 #endif
 
@@ -831,11 +871,6 @@ static ssize_t ncm_read(struct file *file, char __user *buf, size_t count, loff_
 	if (!is_system_server()) {
 		NCM_LOGE("ncm_read failed:Caller is a non system process with uid %u \n", (current_uid().val));
 		return -EACCES;
-	}
-
-	if (!eWq) {
-		NCM_LOGD("ewq..Single Thread created\r\n");
-		eWq = create_workqueue("ncmworkqueue");
 	}
 
 	#ifdef CONFIG_64BIT
@@ -849,20 +884,30 @@ static ssize_t ncm_read(struct file *file, char __user *buf, size_t count, loff_
 
 static ssize_t ncm_write(struct file *file, const char __user *buf, size_t count, loff_t *off) {
 	char intermediate_string[6];
-	int intermediate_value = 0;
+	unsigned int intermediate_value;
+	int ret;
+
 	if (!is_system_server()) {
 		NCM_LOGE("ncm_write failed:Caller is a non system process with uid %u \n", (current_uid().val));
 		return -EACCES;
 	}
-	memset(intermediate_string,'\0',sizeof(intermediate_string));
-	copy_from_user(intermediate_string,buf,sizeof(intermediate_string)-1);
-	intermediate_value = simple_strtol(intermediate_string, NULL, 10);
-	if (intermediate_value > 0) {
-		update_intermediate_timeout(intermediate_value);
-		update_intermediate_flag(intermediate_activated_flag);
-		return strlen(intermediate_string);
-	}
-	return intermediate_value;
+	if (!count)
+		return 0;
+	if (count >= sizeof(intermediate_string))
+		return -EINVAL;
+	if (copy_from_user(intermediate_string, buf, count))
+		return -EFAULT;
+	intermediate_string[count] = '\0';
+
+	ret = kstrtouint(intermediate_string, 10, &intermediate_value);
+	if (ret)
+		return ret;
+	if (!intermediate_value)
+		return -EINVAL;
+
+	update_intermediate_timeout(intermediate_value);
+	update_intermediate_flag(intermediate_activated_flag);
+	return count;
 }
 
 /* The function closes the char device */
@@ -886,6 +931,8 @@ static int ncm_close(struct inode *inode, struct file *file) {
 
 /* The function sets the flag which indicates whether the ncm feature needs to be enabled or disabled */
 static long ncm_ioctl_evt(struct file *file, unsigned int cmd, unsigned long arg) {
+	int ret;
+
 	if (!is_system_server()) {
 		NCM_LOGE("ncm_ioctl_evt failed:Caller is a non system process with uid %u \n", (current_uid().val));
 		return -EACCES;
@@ -895,9 +942,13 @@ static long ncm_ioctl_evt(struct file *file, unsigned int cmd, unsigned long arg
 		NCM_LOGD("ncm_ioctl_evt is being NCM_ACTIVATED with the ioctl command %u \n", cmd);
 		if (check_ncm_flag())
 			return SUCCESS;
-		registerNetfilterHooks();
+		ret = initialize_ncmworkqueue();
+		if (ret)
+			return ret;
+		ret = registerNetfilterHooks();
+		if (ret)
+			return ret;
 		initialize_kfifo();
-		initialize_ncmworkqueue();
 		update_ncm_flag(ncm_activated_flag);
 		update_ncm_flow_type(NCM_FLOW_TYPE_ALL);
 		break;
@@ -908,9 +959,13 @@ static long ncm_ioctl_evt(struct file *file, unsigned int cmd, unsigned long arg
 			return SUCCESS;
 		update_intermediate_timeout(0);
 		update_intermediate_flag(intermediate_deactivated_flag);
-		registerNetfilterHooks();
+		ret = initialize_ncmworkqueue();
+		if (ret)
+			return ret;
+		ret = registerNetfilterHooks();
+		if (ret)
+			return ret;
 		initialize_kfifo();
-		initialize_ncmworkqueue();
 		update_ncm_flag(ncm_activated_flag);
 		update_ncm_flow_type(NCM_FLOW_TYPE_OPEN);
 		break;
@@ -921,9 +976,13 @@ static long ncm_ioctl_evt(struct file *file, unsigned int cmd, unsigned long arg
 			return SUCCESS;
 		update_intermediate_timeout(0);
 		update_intermediate_flag(intermediate_deactivated_flag);
-		registerNetfilterHooks();
+		ret = initialize_ncmworkqueue();
+		if (ret)
+			return ret;
+		ret = registerNetfilterHooks();
+		if (ret)
+			return ret;
 		initialize_kfifo();
-		initialize_ncmworkqueue();
 		update_ncm_flag(ncm_activated_flag);
 		update_ncm_flow_type(NCM_FLOW_TYPE_CLOSE);
 		break;
@@ -957,28 +1016,14 @@ static long ncm_ioctl_evt(struct file *file, unsigned int cmd, unsigned long arg
 }
 
 static unsigned int ncm_poll(struct file *file, poll_table *pt) {
-	int mask = 0;
-	int ret = 0;
-	if (kfifo_is_empty(&knox_sock_info)) {
-		ret = wait_event_interruptible_timeout(ncm_wq, !kfifo_is_empty(&knox_sock_info), msecs_to_jiffies(WAIT_TIMEOUT));
-		switch (ret) {
-		case -ERESTARTSYS:
-			mask = -EINTR;
-			break;
-		case 0:
-			mask = 0;
-			break;
-		case 1:
-			mask |= POLLIN | POLLRDNORM;
-			break;
-		default:
-			mask |= POLLIN | POLLRDNORM;
-			break;
-		}
-		return mask;
-	} else {
-		mask |= POLLIN | POLLRDNORM;
-	}
+	unsigned int mask = 0;
+
+	poll_wait(file, &ncm_wq, pt);
+	mutex_lock(&ncm_lock);
+	if (kfifo_initialized(&knox_sock_info) &&
+	    !kfifo_is_empty(&knox_sock_info))
+		mask = POLLIN | POLLRDNORM;
+	mutex_unlock(&ncm_lock);
 	return mask;
 }
 
@@ -1001,6 +1046,10 @@ struct miscdevice ncm_misc_device = {
 
 static int __init ncm_init(void) {
 	int ret;
+
+	INIT_KFIFO(knox_sock_info);
+	init_waitqueue_head(&ncm_wq);
+
 	ret = misc_register(&ncm_misc_device);
 	if (unlikely(ret)) {
 		NCM_LOGE("failed to register ncm misc device!\n");

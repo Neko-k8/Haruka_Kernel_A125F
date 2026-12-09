@@ -108,15 +108,24 @@
 #define STP_SDIO_TX_PKT_MAX_CNT (7)	/* Max outstanding tx pkt count, as defined in TX_COMPLETE_COUNT */
 #define STP_SDIO_HDR_SIZE (4)	/* hw,fw,sw follow the same format: 2 bytes length + 2 bytes reserved */
 
-#define STP_SDIO_DBG_SUPPORT 1
-#define STP_SDIO_RXDBG 1	/* depends on STP_SDIO_DBG_SUPPORT */
-#define STP_SDIO_TXDBG 1	/* depends on STP_SDIO_DBG_SUPPORT */
-#define STP_TXDBG 1
-
 /* sdio bus settings */
 #define STP_SDIO_BLK_SIZE (512UL)
 
 /* software driver settings */
+#define STP_SDIO_DBG_SUPPORT 1
+/* Packet snapshots and TX counters are diagnostic-only hot-path work. */
+#ifdef CONFIG_MTK_DISABLE_CONNECTIVITY_LOG
+#define STP_SDIO_RXDBG 0
+#define STP_SDIO_TXDBG 0
+#define STP_SDIO_TXPERFDBG 0
+#define STP_TXDBG 0
+#else
+#define STP_SDIO_RXDBG 1
+#define STP_SDIO_TXDBG 1
+#define STP_SDIO_TXPERFDBG 1
+#define STP_TXDBG 1
+#endif
+
 #define STP_SDIO_TX_BUF_CNT (16UL)	/*(7) */
 #define STP_SDIO_TX_BUF_CNT_MASK (STP_SDIO_TX_BUF_CNT - 1)
 #define STP_SDIO_TX_PKT_LIST_SIZE (STP_SDIO_TX_BUF_CNT)	/* must be 2^x now... */
