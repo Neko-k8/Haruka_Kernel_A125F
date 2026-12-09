@@ -80,9 +80,16 @@ static int ktchboost_thread(void *ptr)
 
 	while (!kthread_should_stop()) {
 
-		while (!atomic_read(&ktchboost.event))
-			wait_event(ktchboost.wq, atomic_read(&ktchboost.event));
-		atomic_dec(&ktchboost.event);
+		while (!atomic_read(&ktchboost.event) &&
+		       !kthread_should_stop())
+			wait_event(ktchboost.wq,
+				   atomic_read(&ktchboost.event) ||
+				   kthread_should_stop());
+
+		if (kthread_should_stop())
+			break;
+
+		atomic_set(&ktchboost.event, 0);
 
 		spin_lock_irqsave(&ktchboost.touch_lock, flags);
 		event = ktchboost.touch_event;
@@ -91,6 +98,8 @@ static int ktchboost_thread(void *ptr)
 		spin_unlock_irqrestore(&ktchboost.touch_lock, flags);
 		pr_debug("%s\n", __func__);
 		set_freq(event, core, freq);
+		update_eas_uclamp_min(EAS_UCLAMP_KIR_TOUCH, CGROUP_TA,
+				      event ? TOUCH_BOOST_EAS : 0);
 
 	}
 	return 0;
@@ -119,7 +128,13 @@ static ssize_t perfmgr_tb_enable_write(struct file *filp, const char *ubuf,
 
 	spin_lock_irqsave(&ktchboost.touch_lock, flags);
 	ktch_mgr_enable = val;
+	if (!val) {
+		ktchboost.touch_event = 0;
+		atomic_set(&ktchboost.event, 1);
+	}
 	spin_unlock_irqrestore(&ktchboost.touch_lock, flags);
+	if (!val)
+		wake_up(&ktchboost.wq);
 
 	return cnt;
 }
@@ -262,7 +277,7 @@ static void dbs_input_event(struct input_handle *handle, unsigned int type,
 {
 	unsigned long flags;
 
-	if (!ktch_mgr_enable)
+	if (!READ_ONCE(ktch_mgr_enable))
 		return;
 
 	if ((type == EV_KEY) && (code == BTN_TOUCH)) {
@@ -272,7 +287,7 @@ static void dbs_input_event(struct input_handle *handle, unsigned int type,
 		ktchboost.touch_event = value;
 		spin_unlock_irqrestore(&ktchboost.touch_lock, flags);
 
-		atomic_inc(&ktchboost.event);
+		atomic_set(&ktchboost.event, 1);
 		wake_up(&ktchboost.wq);
 	}
 }
@@ -337,7 +352,7 @@ int init_ktch(struct proc_dir_entry *parent)
 {
 	struct proc_dir_entry *ktch_root = NULL;
 	struct proc_dir_entry *tbe_dir, *tbc_dir, *tbf_dir, *tbclstr_dir;
-	int handle;
+	int handle, ret;
 
 	pr_debug("init_ktch_touch\n");
 
@@ -374,19 +389,37 @@ int init_ktch(struct proc_dir_entry *parent)
 	atomic_set(&ktchboost.event, 0);
 	ktchboost.thread = (struct task_struct *)kthread_run(ktchboost_thread,
 			&ktchboost, "touch_boost");
-	if (IS_ERR(ktchboost.thread))
-		return -EINVAL;
+	if (IS_ERR(ktchboost.thread)) {
+		ret = PTR_ERR(ktchboost.thread);
+		ktchboost.thread = NULL;
+		return ret;
+	}
 
 	handle = input_register_handler(&dbs_input_handler);
+	if (handle) {
+		wake_up(&ktchboost.wq);
+		kthread_stop(ktchboost.thread);
+		ktchboost.thread = NULL;
+		return handle;
+	}
 
 	return 0;
 }
 
 int ktch_suspend(void)
 {
+	unsigned long flags;
+
 	/*pr_debug(TAG"perfmgr_touch_suspend\n");*/
 
+	spin_lock_irqsave(&ktchboost.touch_lock, flags);
+	ktchboost.touch_event = 0;
+	atomic_set(&ktchboost.event, 1);
+	spin_unlock_irqrestore(&ktchboost.touch_lock, flags);
+	wake_up(&ktchboost.wq);
+
 	set_freq(0, 0, 0);
+	update_eas_uclamp_min(EAS_UCLAMP_KIR_TOUCH, CGROUP_TA, 0);
 
 	return 0;
 }

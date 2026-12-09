@@ -79,7 +79,9 @@ static int __init init_perfmgr(void)
 	pr_debug("MTK_TOUCH_BOOST function init_perfmgr_touch\n");
 
 	init_boostctrl(perfmgr_root);
-	init_tchbst(perfmgr_root);
+	ret = init_tchbst(perfmgr_root);
+	if (ret)
+		pr_err("touch boost initialization failed: %d\n", ret);
 	init_perfctl(perfmgr_root);
 
 #ifdef CONFIG_MTK_LOAD_TRACKER
