@@ -172,6 +172,17 @@ static bool sugov_update_next_freq(struct sugov_policy *sg_policy, u64 time,
 }
 
 #ifdef CONFIG_MTK_TINYSYS_SSPM_SUPPORT
+static void sugov_revert_freq_update(struct sugov_policy *sg_policy,
+				     unsigned int prev_freq, u64 prev_time)
+{
+	sg_policy->next_freq = prev_freq;
+	sg_policy->last_freq_update_time = prev_time;
+	sg_policy->cached_raw_freq = sg_policy->prev_cached_raw_freq;
+	sg_policy->need_freq_update = true;
+}
+#endif
+
+#ifdef CONFIG_MTK_TINYSYS_SSPM_SUPPORT
 #else
 static void sugov_fast_switch(struct sugov_policy *sg_policy, u64 time,
 			      unsigned int next_freq)
@@ -538,8 +549,10 @@ static inline void ignore_dl_rate_limit(struct sugov_cpu *sg_cpu, struct sugov_p
 
 static inline void __cpufreq_notifier_fp(int cid, unsigned int next_f)
 {
-	if (cpufreq_notifier_fp)
-		cpufreq_notifier_fp(cid, next_f);
+	void (*notifier)(int, unsigned long) = READ_ONCE(cpufreq_notifier_fp);
+
+	if (notifier)
+		notifier(cid, next_f);
 }
 
 static void sugov_update_single(struct update_util_data *hook, u64 time,
@@ -547,9 +560,7 @@ static void sugov_update_single(struct update_util_data *hook, u64 time,
 {
 	struct sugov_cpu *sg_cpu = container_of(hook, struct sugov_cpu, update_util);
 	struct sugov_policy *sg_policy = sg_cpu->sg_policy;
-#ifdef CONFIG_MTK_TINYSYS_SSPM_SUPPORT
 	struct cpufreq_policy *policy = sg_policy->policy;
-#endif
 	int cid = arch_cpu_cluster_id(policy->cpu);
 	unsigned long util, max;
 	unsigned int next_f;
@@ -582,9 +593,27 @@ static void sugov_update_single(struct update_util_data *hook, u64 time,
 	}
 
 #ifdef CONFIG_MTK_TINYSYS_SSPM_SUPPORT
-	sugov_update_next_freq(sg_policy, time, next_f);
-	mt_cpufreq_set_by_wfi_load_cluster(cid, next_f);
-	policy->cur = next_f;
+	{
+		unsigned int prev_f = sg_policy->next_freq;
+		u64 prev_time = sg_policy->last_freq_update_time;
+		int ret;
+
+		if (!sugov_update_next_freq(sg_policy, time, next_f)) {
+			next_f = sg_policy->next_freq;
+		} else {
+			ret = mt_cpufreq_set_by_wfi_load_cluster(cid, next_f);
+			if (ret) {
+				pr_warn_ratelimited("cluster %d: failed to set frequency %u (%d)\n",
+						    cid, next_f, ret);
+				sugov_revert_freq_update(sg_policy, prev_f,
+							 prev_time);
+				next_f = prev_f;
+			} else {
+				policy->cur = next_f;
+				__cpufreq_notifier_fp(cid, next_f);
+			}
+		}
+	}
 #else
 
 	/*
@@ -599,10 +628,8 @@ static void sugov_update_single(struct update_util_data *hook, u64 time,
 		sugov_deferred_update(sg_policy, time, next_f);
 		raw_spin_unlock(&sg_policy->update_lock);
 	}
-#endif
-
 	__cpufreq_notifier_fp(cid, next_f);
-
+#endif
 }
 
 static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
@@ -661,22 +688,42 @@ sugov_update_shared(struct update_util_data *hook, u64 time, unsigned int flags)
 		next_f = sugov_next_freq_shared(sg_cpu, time);
 
 #ifdef CONFIG_MTK_TINYSYS_SSPM_SUPPORT
-		sugov_update_next_freq(sg_policy, time, next_f);
-		next_f = mt_cpufreq_find_close_freq(cid, next_f);
-		mt_cpufreq_set_by_wfi_load_cluster(cid, next_f);
+		{
+			unsigned int prev_f = sg_policy->next_freq;
+			u64 prev_time = sg_policy->last_freq_update_time;
+			int ret;
+
+			if (sugov_update_next_freq(sg_policy, time, next_f)) {
+				ret = mt_cpufreq_set_by_wfi_load_cluster(cid,
+									next_f);
+				if (ret) {
+					pr_warn_ratelimited("cluster %d: failed to set frequency %u (%d)\n",
+							    cid, next_f, ret);
+					sugov_revert_freq_update(sg_policy,
+								 prev_f,
+								 prev_time);
+				} else {
+					__cpufreq_notifier_fp(cid, next_f);
+				}
+			} else {
+				next_f = sg_policy->next_freq;
+			}
+		}
 #else
 		if (sg_policy->policy->fast_switch_enabled)
 			sugov_fast_switch(sg_policy, time, next_f);
 		else
 			sugov_deferred_update(sg_policy, time, next_f);
 #endif
+#ifndef CONFIG_MTK_TINYSYS_SSPM_SUPPORT
+		__cpufreq_notifier_fp(cid, next_f);
+#endif
 	}
-
-	__cpufreq_notifier_fp(cid, next_f);
 
 	raw_spin_unlock(&sg_policy->update_lock);
 }
 
+#ifndef CONFIG_MTK_TINYSYS_SSPM_SUPPORT
 static void sugov_work(struct kthread_work *work)
 {
 	struct sugov_policy *sg_policy = container_of(work, struct sugov_policy, work);
@@ -711,6 +758,7 @@ static void sugov_irq_work(struct irq_work *irq_work)
 
 	kthread_queue_work(&sg_policy->worker, &sg_policy->work);
 }
+#endif
 
 /************************** sysfs interface ************************/
 
@@ -834,6 +882,8 @@ static void sugov_policy_free(struct sugov_policy *sg_policy)
 
 static int sugov_kthread_create(struct sugov_policy *sg_policy)
 {
+	struct cpufreq_policy *policy = sg_policy->policy;
+#ifndef CONFIG_MTK_TINYSYS_SSPM_SUPPORT
 	struct task_struct *thread;
 	struct sched_attr attr = {
 		.size		= sizeof(struct sched_attr),
@@ -849,13 +899,17 @@ static int sugov_kthread_create(struct sugov_policy *sg_policy)
 		.sched_deadline = 10000000,
 		.sched_period	= 10000000,
 	};
-	struct cpufreq_policy *policy = sg_policy->policy;
 	int ret;
+#endif
 
 	/* kthread only required for slow path */
 	if (policy->fast_switch_enabled)
 		return 0;
 
+#ifdef CONFIG_MTK_TINYSYS_SSPM_SUPPORT
+	mutex_init(&sg_policy->work_lock);
+	return 0;
+#else
 	kthread_init_work(&sg_policy->work, sugov_work);
 	kthread_init_worker(&sg_policy->worker);
 	thread = kthread_create(kthread_worker_fn, &sg_policy->worker,
@@ -881,6 +935,7 @@ static int sugov_kthread_create(struct sugov_policy *sg_policy)
 	wake_up_process(thread);
 
 	return 0;
+#endif
 }
 
 static void sugov_kthread_stop(struct sugov_policy *sg_policy)
@@ -889,9 +944,13 @@ static void sugov_kthread_stop(struct sugov_policy *sg_policy)
 	if (sg_policy->policy->fast_switch_enabled)
 		return;
 
+#ifdef CONFIG_MTK_TINYSYS_SSPM_SUPPORT
+	mutex_destroy(&sg_policy->work_lock);
+#else
 	kthread_flush_worker(&sg_policy->worker);
 	kthread_stop(sg_policy->thread);
 	mutex_destroy(&sg_policy->work_lock);
+#endif
 }
 
 static struct sugov_tunables *sugov_tunables_alloc(struct sugov_policy *sg_policy)
@@ -1054,7 +1113,9 @@ static int sugov_start(struct cpufreq_policy *policy)
 
 static void sugov_stop(struct cpufreq_policy *policy)
 {
+#ifndef CONFIG_MTK_TINYSYS_SSPM_SUPPORT
 	struct sugov_policy *sg_policy = policy->governor_data;
+#endif
 	unsigned int cpu;
 
 	for_each_cpu(cpu, policy->cpus)
@@ -1062,10 +1123,12 @@ static void sugov_stop(struct cpufreq_policy *policy)
 
 	synchronize_sched();
 
+#ifndef CONFIG_MTK_TINYSYS_SSPM_SUPPORT
 	if (!policy->fast_switch_enabled) {
 		irq_work_sync(&sg_policy->irq_work);
 		kthread_cancel_work_sync(&sg_policy->work);
 	}
+#endif
 }
 
 static void sugov_limits(struct cpufreq_policy *policy)

@@ -684,7 +684,7 @@ static int __init fpsgo_init(void)
 
 	fpsgo_switch_enable(1);
 
-	cpufreq_notifier_fp = fpsgo_notify_cpufreq;
+	WRITE_ONCE(cpufreq_notifier_fp, fpsgo_notify_cpufreq);
 
 	fpsgo_notify_vsync_fp = fpsgo_notify_vsync;
 	fpsgo_get_fps_fp = fpsgo_get_fps;
