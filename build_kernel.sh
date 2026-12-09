@@ -1,5 +1,5 @@
 #!/bin/bash
-export TC_DIR="/home/shiroyura/Kernel_Buld/toolchain/neutron-clang-06092026"
+export TC_DIR="/run/media/shiroyura/Shiroyura/Kernel_Buld/toolchain/neutron-clang-06092026"
 export PATH="${TC_DIR}/bin:${PATH}"
 
 export ARCH=arm64
