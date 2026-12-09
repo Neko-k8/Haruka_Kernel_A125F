@@ -21,6 +21,7 @@
 #include <linux/delay.h>
 #include <linux/kthread.h>
 #include <linux/errno.h>
+#include <linux/err.h>
 #include <linux/cdev.h>
 #include <linux/kdev_t.h>
 #include <linux/platform_device.h>
@@ -203,13 +204,11 @@ static int sec_init(struct platform_device *dev)
 		return ret;
 	}
 
-	sec_class = class_create(THIS_MODULE, SEC_DEV_NAME);
-	if (sec_class == NULL) {
-		pr_notice("[%s] Create class failed(0x%x)\n",
-			  SEC_DEV_NAME,
-			  ret);
-		ret = -1;
-		return ret;
+	sec_class = class_create(THIS_MODULE, "masp");
+	if (IS_ERR(sec_class)) {
+		ret = PTR_ERR(sec_class);
+		sec_class = NULL;
+		goto err_chrdev_region;
 	}
 
 	cdev_init(&sec_dev, &sec_fops);
@@ -217,16 +216,13 @@ static int sec_init(struct platform_device *dev)
 
 	ret = cdev_add(&sec_dev, id, 1);
 	if (ret < 0)
-		goto exit;
+		goto err_class;
 
 	sec_device = device_create(sec_class, NULL, id, NULL, SEC_DEV_NAME);
-	if (sec_class == NULL) {
-		pr_notice("[%s] Create device failed(0x%x)\n",
-			  SEC_DEV_NAME,
-			  ret);
-		class_destroy(sec_class);
-		ret = -1;
-		return ret;
+	if (IS_ERR(sec_device)) {
+		ret = PTR_ERR(sec_device);
+		sec_device = NULL;
+		goto err_cdev;
 	}
 
 	sec.id = id;
@@ -241,14 +237,15 @@ static int sec_init(struct platform_device *dev)
 		 BUILD_BRANCH);
 #endif
 
-exit:
-	if (ret != 0) {
-		device_destroy(sec_class, id);
-		class_destroy(sec_class);
-		unregister_chrdev_region(id, 1);
-		memset(&sec, 0, sizeof(sec));
-	}
+	return 0;
 
+err_cdev:
+	cdev_del(&sec_dev);
+err_class:
+	class_destroy(sec_class);
+	sec_class = NULL;
+err_chrdev_region:
+	unregister_chrdev_region(id, 1);
 	return ret;
 }
 
