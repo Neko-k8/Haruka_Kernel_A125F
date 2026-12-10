@@ -26,6 +26,7 @@
 #include <linux/soc/mediatek/mtk-pm-qos.h>
 #include <linux/clk-provider.h>
 #include <linux/seq_file.h>
+#include <linux/workqueue.h>
 
 #include "mtk_gpufreq_core.h"
 #include "mtk_gpufreq.h"
@@ -121,6 +122,20 @@ static unsigned int __mt_gpufreq_calculate_dds(unsigned int freq_khz,
 		enum g_post_divider_power_enum post_divider_power);
 static int __mt_gpufreq_setup_opp_power_table(int num);
 static void __mt_gpufreq_calculate_springboard_opp_index(void);
+static void __mt_gpufreq_cancel_vcore_down(void);
+#ifdef MT_GPUFREQ_DYNAMIC_POWER_TABLE_UPDATE
+static void __mt_gpufreq_update_power_table_locked(void);
+#endif
+#define VCORE_OPP_INVALID	(-1)
+
+/*
+ * Keep the previous (higher) VCORE corner for a short while after a
+ * downshift. Transient GPU loads then bounce back at full speed without
+ * waiting for the PMIC/VCORE DVFS ramp, while steady-state leakage still
+ * settles back after the hold time.
+ */
+#define GPU_VCORE_DOWN_HOLD_MS	50
+
 /* Store GPU status footprint in AEE */
 #ifdef CONFIG_MTK_AEE_IPANIC
 static inline void gpu_dvfs_oppidx_footprint(unsigned int idx)
@@ -234,6 +249,10 @@ static unsigned int g_low_batt_limited_idx_lvl_0;
 static unsigned int g_low_batt_limited_idx_lvl_2;
 #endif /* CONFIG_MTK_LOW_BATTERY_POWER_THROTTLING */
 static enum g_post_divider_power_enum g_cur_post_divider_power;
+static int g_cur_vcore_opp = VCORE_OPP_0;
+static struct delayed_work g_vcore_down_work;
+static unsigned int g_vcore_down_volt;
+static bool g_vcore_down_pending;
 static DEFINE_MUTEX(mt_gpufreq_lock);
 static DEFINE_MUTEX(mt_gpufreq_power_lock);
 static unsigned int g_limited_idx_array[NUMBER_OF_LIMITED_IDX] = { 0 };
@@ -339,9 +358,12 @@ unsigned int mt_gpufreq_target(unsigned int idx)
 	}
 
 	/* target freq == current freq
-	 * && target volt == current volt, skip it
+	 * && target volt == current volt, skip it.
+	 * A request is not a no-op when the cached VCORE corner was
+	 * invalidated by a PTPOD/fixed-voltage update: it must be re-voted.
 	 */
-	if (g_cur_opp_freq == target_freq && g_cur_opp_volt == target_volt) {
+	if (g_cur_opp_freq == target_freq && g_cur_opp_volt == target_volt &&
+	    g_cur_vcore_opp != VCORE_OPP_INVALID) {
 		gpufreq_pr_debug("@%s: Freq: %d ---> %d (skipped)\n",
 			__func__, g_cur_opp_freq, target_freq);
 		mutex_unlock(&mt_gpufreq_lock);
@@ -517,6 +539,7 @@ void mt_gpufreq_restore_default_volt(void)
 	int i;
 
 	mutex_lock(&mt_gpufreq_lock);
+	__mt_gpufreq_cancel_vcore_down();
 
 	gpufreq_pr_debug("@%s: restore OPP table to default voltage\n",
 		__func__);
@@ -532,6 +555,14 @@ void mt_gpufreq_restore_default_volt(void)
 
 	g_cur_opp_volt = g_opp_table[g_cur_opp_cond_idx].gpufreq_volt;
 	g_cur_opp_vsram_volt = g_opp_table[g_cur_opp_cond_idx].gpufreq_vsram;
+
+	/* PTPOD may have changed the regulator directly, so the cached
+	 * VCORE corner can no longer be trusted.
+	 */
+	g_cur_vcore_opp = VCORE_OPP_INVALID;
+#ifdef MT_GPUFREQ_DYNAMIC_POWER_TABLE_UPDATE
+	__mt_gpufreq_update_power_table_locked();
+#endif
 
 	mutex_unlock(&mt_gpufreq_lock);
 }
@@ -556,6 +587,7 @@ mt_gpufreq_update_volt(unsigned int pmic_volt[], unsigned int array_size)
 	}
 
 	gpufreq_pr_debug("@%s: update OPP table to given voltage\n", __func__);
+	__mt_gpufreq_cancel_vcore_down();
 
 	for (i = 0; i < array_size; i++) {
 		g_opp_table[i].gpufreq_volt = pmic_volt[i];
@@ -567,6 +599,14 @@ mt_gpufreq_update_volt(unsigned int pmic_volt[], unsigned int array_size)
 
 	g_cur_opp_volt = g_opp_table[g_cur_opp_cond_idx].gpufreq_volt;
 	g_cur_opp_vsram_volt = g_opp_table[g_cur_opp_cond_idx].gpufreq_vsram;
+
+	/* The voltages were updated behind our back; force the next target
+	 * request to program the (new) voltage corner again.
+	 */
+	g_cur_vcore_opp = VCORE_OPP_INVALID;
+#ifdef MT_GPUFREQ_DYNAMIC_POWER_TABLE_UPDATE
+	__mt_gpufreq_update_power_table_locked();
+#endif
 
 	mutex_unlock(&mt_gpufreq_lock);
 
@@ -678,6 +718,9 @@ EXPORT_SYMBOL(mt_gpufreq_get_thermal_limit_index);
  */
 unsigned int mt_gpufreq_get_thermal_limit_freq(void)
 {
+	if (!g_opp_table || g_max_limited_idx >= g_opp_idx_num)
+		return 0;
+
 	gpufreq_pr_debug("@%s: current GPU thermal limit freq is %d MHz\n",
 			__func__,
 			g_opp_table[g_max_limited_idx].gpufreq_khz / 1000);
@@ -1032,7 +1075,6 @@ static int mt_gpufreq_power_dump_proc_show(struct seq_file *m, void *v)
 /*
  * PROCFS : show important variables for debugging
  */
-static int g_cur_vcore_opp = VCORE_OPP_0;
 static int mt_gpufreq_var_dump_proc_show(struct seq_file *m, void *v)
 {
 	int i;
@@ -1446,41 +1488,141 @@ static int __mt_gpufreq_create_procfs(void)
  * switch VGPU voltage via VCORE
  */
 
+static int __mt_gpufreq_volt_to_vcore_opp(unsigned int volt_target)
+{
+	if (volt_target > 70000)
+		return VCORE_OPP_0;
+	if (volt_target > 65000)
+		return VCORE_OPP_1;
+	if (volt_target > 0)
+		return VCORE_OPP_3;
+
+	/* UNREQUEST */
+	return VCORE_OPP_UNREQ;
+}
+
 static void __mt_gpufreq_vcore_volt_switch(unsigned int volt_target)
 {
-	if (volt_target > 70000) {
-		mtk_pm_qos_update_request(&g_pmic->mtk_pm_vgpu, VCORE_OPP_0);
-		g_cur_vcore_opp = VCORE_OPP_0;
-	} else if (volt_target > 65000) {
-		mtk_pm_qos_update_request(&g_pmic->mtk_pm_vgpu, VCORE_OPP_1);
-		g_cur_vcore_opp = VCORE_OPP_1;
-	} else if (volt_target > 0) {
-		mtk_pm_qos_update_request(&g_pmic->mtk_pm_vgpu, VCORE_OPP_3);
-		g_cur_vcore_opp = VCORE_OPP_3;
-	} else /* UNREQUEST */
-		mtk_pm_qos_update_request(&g_pmic->mtk_pm_vgpu,
-			VCORE_OPP_UNREQ);
+	int vcore_opp = __mt_gpufreq_volt_to_vcore_opp(volt_target);
+
+	/* Several GPU OPPs share the same VCORE corner. Reposting an
+	 * identical PM-QoS request only disturbs the VCORE DVFS state
+	 * machine and adds latency, so keep the previous vote.
+	 */
+	if (g_cur_vcore_opp == vcore_opp)
+		return;
+
+	mtk_pm_qos_update_request(&g_pmic->mtk_pm_vgpu, vcore_opp);
+	g_cur_vcore_opp = vcore_opp;
+}
+
+static int __mt_gpufreq_vcore_opp_rank(int vcore_opp)
+{
+	switch (vcore_opp) {
+	case VCORE_OPP_0:
+		return 3;
+	case VCORE_OPP_1:
+		return 2;
+	case VCORE_OPP_3:
+		return 1;
+	case VCORE_OPP_UNREQ:
+		return 0;
+	default:
+		return -1;
+	}
+}
+
+/*
+ * Deferred VCORE downshift: the high corner is kept for a short grace
+ * period so bursts that arrive right after a downshift do not have to
+ * wait for the PMIC ramp again.
+ */
+static void __mt_gpufreq_vcore_down_work(struct work_struct *work)
+{
+	GPUFREQ_UNREFERENCED(work);
+
+	mutex_lock(&mt_gpufreq_lock);
+
+	if (!g_vcore_down_pending) {
+		mutex_unlock(&mt_gpufreq_lock);
+		return;
+	}
+
+	g_vcore_down_pending = false;
+
+	if (g_volt_enable_state && !g_fixed_freq_volt_state) {
+		gpufreq_pr_debug("@%s: drop VCORE to %d\n",
+			__func__, g_vcore_down_volt);
+		__mt_gpufreq_vcore_volt_switch(g_vcore_down_volt);
+	}
+
+	mutex_unlock(&mt_gpufreq_lock);
+}
+
+static void __mt_gpufreq_cancel_vcore_down(void)
+{
+	if (!g_vcore_down_pending)
+		return;
+
+	g_vcore_down_pending = false;
+	cancel_delayed_work(&g_vcore_down_work);
+}
+
+static void __mt_gpufreq_schedule_vcore_down(unsigned int volt)
+{
+	gpufreq_pr_debug("@%s: hold VCORE, drop to %d in %d ms\n",
+		__func__, volt, GPU_VCORE_DOWN_HOLD_MS);
+
+	g_vcore_down_volt = volt;
+	g_vcore_down_pending = true;
+	mod_delayed_work(system_wq, &g_vcore_down_work,
+		msecs_to_jiffies(GPU_VCORE_DOWN_HOLD_MS));
 }
 
 /*
  * frequency ramp up/down handler
- * - frequency ramp up need to wait voltage settle
- * - frequency ramp down do not need to wait voltage settle
+ * - ramp up: post the higher voltage corner before raising the clock
+ * - ramp down: lower the clock before dropping the voltage corner
  */
 static void __mt_gpufreq_set(unsigned int freq_old, unsigned int freq_new,
 	unsigned int volt_old, unsigned int volt_new,
 	unsigned int vsram_volt_old, unsigned int vsram_volt_new)
 {
+	int target_vcore_opp;
+	int target_rank;
+	int current_rank;
+
 	gpufreq_pr_debug(
 		"@%s: freq: %d ---> %d, volt: %d ---> %d, vsram_volt: %d ---> %d\n",
 		__func__, freq_old, freq_new, volt_old, volt_new,
 		vsram_volt_old, vsram_volt_new);
 
+	__mt_gpufreq_cancel_vcore_down();
+
+	target_vcore_opp = __mt_gpufreq_volt_to_vcore_opp(volt_new);
+	target_rank = __mt_gpufreq_vcore_opp_rank(target_vcore_opp);
+	current_rank = __mt_gpufreq_vcore_opp_rank(g_cur_vcore_opp);
+
 	if (freq_new > freq_old) {
-		__mt_gpufreq_vcore_volt_switch(volt_new);
+		/* Raise the voltage corner before increasing the clock. */
+		if (current_rank < target_rank)
+			__mt_gpufreq_vcore_volt_switch(volt_new);
+		__mt_gpufreq_clock_switch(freq_new);
+	} else if (freq_new < freq_old) {
+		/* Lower the clock before dropping the voltage corner. */
 		__mt_gpufreq_clock_switch(freq_new);
 	} else {
-		__mt_gpufreq_clock_switch(freq_new);
+		/* Frequency-only requests must not touch the PLL. */
+	}
+
+	if (target_vcore_opp == VCORE_OPP_UNREQ) {
+		/* Powering the rail off must never be delayed. */
+		__mt_gpufreq_vcore_volt_switch(volt_new);
+	} else if (target_rank >= 0 && current_rank > target_rank) {
+		/* Keep the current higher corner for a short grace period. */
+		__mt_gpufreq_schedule_vcore_down(volt_new);
+	} else {
+		/* Same corner, a required raise, or an invalid cache. */
 		__mt_gpufreq_vcore_volt_switch(volt_new);
 	}
 
@@ -1506,11 +1648,9 @@ static void __mt_gpufreq_set(unsigned int freq_old, unsigned int freq_new,
 static void __mt_gpufreq_clock_switch(unsigned int freq_new)
 {
 	enum g_post_divider_power_enum post_divider_power;
-	unsigned int cur_volt;
 	unsigned int cur_freq;
 	unsigned int dds;
 
-	cur_volt = __mt_gpufreq_get_cur_volt();
 	cur_freq = __mt_gpufreq_get_cur_freq();
 
 	/* [MT6765] GPUPLL_CON1[24:26] is POST_DIVIDER
@@ -1521,11 +1661,22 @@ static void __mt_gpufreq_clock_switch(unsigned int freq_new)
 	 *    100 : /16
 	 */
 	post_divider_power = __mt_gpufreq_get_post_divider_power(freq_new, 0);
+
+	/* The PLL is already running at the requested rate. Avoid a
+	 * needless park/unpark cycle (or FHCTL transaction), which is
+	 * pure latency and jitter for the GPU.
+	 */
+	if (!g_parking && (freq_new == cur_freq)) {
+		gpufreq_pr_debug("@%s: freq = %d is already set, skipped\n",
+			__func__, freq_new);
+		return;
+	}
+
 	dds = __mt_gpufreq_calculate_dds(freq_new, post_divider_power);
 
 	gpufreq_pr_debug(
-		"@%s: request GPU dds = 0x%x, cur_volt = %d, cur_freq = %d\n",
-		__func__, dds, cur_volt, cur_freq);
+		"@%s: request GPU dds = 0x%x, cur_freq = %d\n",
+		__func__, dds, cur_freq);
 
 	gpufreq_pr_debug("@%s: begin, freq = %d, GPUPLL_CON1 = 0x%x\n",
 		__func__, freq_new, DRV_Reg32(GPUPLL_CON1));
@@ -1621,6 +1772,7 @@ static void __mt_gpufreq_bucks_enable(void)
  */
 static void __mt_gpufreq_bucks_disable(void)
 {
+	__mt_gpufreq_cancel_vcore_down();
 	__mt_gpufreq_vcore_volt_switch(0);
 }
 
@@ -1653,8 +1805,12 @@ static void __mt_gpufreq_set_fixed_volt(int fixed_volt)
 	gpufreq_pr_debug("@%s: now, g_fixed_freq = %d, g_fixed_volt = %d\n",
 			__func__, g_fixed_freq, g_fixed_volt);
 
+	__mt_gpufreq_cancel_vcore_down();
 	regulator_set_voltage(g_pmic->reg_vcore, g_fixed_volt * 10,
 		g_fixed_volt * 10 + 125);
+
+	/* This path bypasses PM-QoS, so the cached corner is stale. */
+	g_cur_vcore_opp = VCORE_OPP_INVALID;
 
 	g_cur_opp_volt = g_fixed_volt;
 	g_cur_opp_vsram_volt =
@@ -1777,8 +1933,7 @@ static unsigned int __mt_gpufreq_get_cur_freq(void)
 	mfgpll = DRV_Reg32(GPUPLL_CON1);
 	dds = mfgpll & (0x3FFFFF);
 
-	post_divider_power = (mfgpll & (0x7 << POST_DIV_SHIFT))
-		>> POST_DIV_SHIFT;
+	post_divider_power = (mfgpll & POST_DIV_MASK) >> POST_DIV_SHIFT;
 
 	freq_khz = (((dds * TO_MHz_TAIL + ROUNDING_VALUE) * GPUPLL_FIN)
 		>> DDS_SHIFT)
@@ -1876,42 +2031,56 @@ __mt_gpufreq_get_limited_freq_by_power(unsigned int limited_power)
 }
 
 #ifdef MT_GPUFREQ_DYNAMIC_POWER_TABLE_UPDATE
-/* update OPP power table */
-static void __mt_update_gpufreqs_power_table(void)
+/*
+ * Recalculate the power table from the current (possibly PTPOD-adjusted)
+ * OPP table. Caller must hold mt_gpufreq_lock.
+ */
+static void __mt_gpufreq_update_power_table_locked(void)
 {
 	int i;
-	int temp = 0;
-	unsigned int freq = 0;
-	unsigned int volt = 0;
+	int temp = 40;
+	unsigned int freq;
+	unsigned int volt;
 
-	temp = 40;
+	if (!g_power_table || !g_opp_table || !g_opp_idx_num)
+		return;
+
 #ifdef CONFIG_MTK_LEGACY_THERMAL
 	temp = get_immediate_gpu_wrap() / 1000;
 #endif /* CONFIG_MTK_LEGACY_THERMAL */
 
 	gpufreq_pr_debug("@%s: temp = %d\n", __func__, temp);
 
-	mutex_lock(&mt_gpufreq_lock);
-
-	if ((temp >= -20) && (temp <= 125)) {
-		for (i = 0; i < g_opp_idx_num; i++) {
-			freq = g_power_table[i].gpufreq_khz;
-			volt = g_power_table[i].gpufreq_volt;
-
-			__mt_gpufreq_calculate_power(i, freq, volt, temp);
-
-			gpufreq_pr_debug(
-			"@%s: [%d] freq_khz = %d, volt = %d, power = %d\n",
-				__func__, i, g_power_table[i].gpufreq_khz,
-				g_power_table[i].gpufreq_volt,
-				g_power_table[i].gpufreq_power);
-		}
-	} else {
+	if ((temp < -20) || (temp > 125)) {
 		gpufreq_perr(
 		"@%s: temp < -20 or temp > 125, NOT update power table!\n",
 		__func__);
+		return;
 	}
 
+	for (i = 0; i < g_opp_idx_num; i++) {
+		freq = g_opp_table[i].gpufreq_khz;
+		volt = g_opp_table[i].gpufreq_volt;
+
+		/* Keep the power table in sync with the live OPP table. */
+		g_power_table[i].gpufreq_khz = freq;
+		g_power_table[i].gpufreq_volt = volt;
+
+		__mt_gpufreq_calculate_power(i, freq, volt, temp);
+
+		gpufreq_pr_debug(
+		"@%s: [%d] freq_khz = %d, volt = %d, power = %d\n",
+			__func__, i, g_power_table[i].gpufreq_khz,
+			g_power_table[i].gpufreq_volt,
+			g_power_table[i].gpufreq_power);
+	}
+}
+
+/* update OPP power table */
+static void __mt_update_gpufreqs_power_table(void)
+{
+	mutex_lock(&mt_gpufreq_lock);
+	__mt_gpufreq_update_power_table_locked();
 	mutex_unlock(&mt_gpufreq_lock);
 }
 #endif /* MT_GPUFREQ_DYNAMIC_POWER_TABLE_UPDATE */
@@ -2171,8 +2340,13 @@ static void __mt_gpufreq_set_initial(void)
 	/* default OPP index */
 	g_cur_opp_cond_idx = 0;
 
-	/* set POST_DIVIDER initial value */
-	g_cur_post_divider_power = POST_DIV4;
+	/* Mirror the post divider currently programmed in the PLL. Assuming
+	 * POST_DIV4 here could make later DDS-only updates use a wrong
+	 * divider and run the GPU at an unexpected frequency.
+	 */
+	g_cur_post_divider_power =
+		(enum g_post_divider_power_enum)
+		((DRV_Reg32(GPUPLL_CON1) & POST_DIV_MASK) >> POST_DIV_SHIFT);
 
 	g_parking = false;
 
@@ -2226,6 +2400,9 @@ static int __mt_gpufreq_pdrv_probe(struct platform_device *pdev)
 
 	g_opp_stress_test_state = false;
 	g_DVFS_off_by_ptpod_idx = 0;
+
+	INIT_DELAYED_WORK(&g_vcore_down_work, __mt_gpufreq_vcore_down_work);
+	g_vcore_down_pending = false;
 
 	/* Pause GPU DVFS for debug */
 	/* g_keep_opp_freq_state = true; */
@@ -2354,6 +2531,7 @@ static int __mt_gpufreq_pdrv_probe(struct platform_device *pdev)
 
 	mtk_pm_qos_add_request(&g_pmic->mtk_pm_vgpu,
 	MTK_PM_QOS_VCORE_OPP, VCORE_OPP_0);
+	g_cur_vcore_opp = VCORE_OPP_0;
 
 	g_pmic->reg_vcore = devm_regulator_get_optional(&pdev->dev, "vcore");
 	if (IS_ERR(g_pmic->reg_vcore)) {

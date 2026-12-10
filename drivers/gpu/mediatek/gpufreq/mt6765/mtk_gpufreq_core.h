@@ -104,7 +104,7 @@
 #define POST_DIV_8_MIN_FREQ			(187500)
 #define POST_DIV_16_MAX_FREQ		(237500)
 #define POST_DIV_16_MIN_FREQ		(93750)
-#define POST_DIV_MASK				(0x70000000)
+#define POST_DIV_MASK				(0x07000000)
 #define POST_DIV_SHIFT				(24)
 #define TO_MHz_HEAD				(100)
 #define TO_MHz_TAIL				(10)

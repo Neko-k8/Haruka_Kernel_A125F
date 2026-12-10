@@ -218,7 +218,7 @@ PVRSRV_ERROR SysDevInit(void *pvOSDevice, PVRSRV_DEVICE_CONFIG **ppsDevConfig)
 
 #if MTK_PM_SUPPORT
 	gsRGXTimingInfo.bEnableActivePM = true;
-	gsRGXTimingInfo.ui32ActivePMLatencyms = SYS_RGX_ACTIVE_POWER_LATENCY_MS,
+	gsRGXTimingInfo.ui32ActivePMLatencyms = SYS_RGX_ACTIVE_POWER_LATENCY_MS;
 #else
 	gsRGXTimingInfo.bEnableActivePM = false;
 #endif
