@@ -194,7 +194,9 @@ static void ss_monitor_disable(struct usb_function *f)
 		goto ret;
 	if (ss_monitor->accessory_string && !ss_monitor->aoa_start_cmd) {
 		snprintf(aoa_check, sizeof(aoa_check), "AOA_ERR_%x", ss_monitor->accessory_string);
+#ifdef CONFIG_USB_NOTIFY_PROC_LOG
 		store_usblog_notify(NOTIFY_USBMODE_EXTRA, (void *)aoa_check, NULL);
+#endif
 	}
 	ss_monitor->accessory_string = 0;
 	ss_monitor->aoa_start_cmd = 0;

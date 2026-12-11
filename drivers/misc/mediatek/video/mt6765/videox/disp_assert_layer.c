@@ -426,16 +426,16 @@ uint32_t DAL_GetLayerSize(void)
 
 enum DAL_STATUS DAL_Init(unsigned long layerVA, unsigned long layerPA)
 {
-	NOT_REFERENCED(layerVA);
-	NOT_REFERENCED(layerPA);
+	(void)layerVA;
+	(void)layerPA;
 
 	return DAL_STATUS_OK;
 }
 
 enum DAL_STATUS DAL_SetColor(unsigned int fgColor, unsigned int bgColor)
 {
-	NOT_REFERENCED(fgColor);
-	NOT_REFERENCED(bgColor);
+	(void)fgColor;
+	(void)bgColor;
 
 	return DAL_STATUS_OK;
 }
@@ -450,7 +450,7 @@ EXPORT_SYMBOL(DAL_Clean);
 
 enum DAL_STATUS DAL_Printf(const char *fmt, ...)
 {
-	NOT_REFERENCED(fmt);
+	(void)fmt;
 	DISPWARN("[MTKFB_DAL] DAL_Printf is not implemented\n");
 	return DAL_STATUS_OK;
 }

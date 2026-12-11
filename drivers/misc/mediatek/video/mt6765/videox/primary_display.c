@@ -3251,6 +3251,7 @@ static int _decouple_update_rdma_config_nolock(void)
 			return -1;
 		}
 
+#ifdef CONFIG_MTK_FB_SUPPORT_ASSERTION_LAYER
 		if (dump_output) {
 			int i = pgc->dc_buf_id;
 
@@ -3262,6 +3263,7 @@ static int _decouple_update_rdma_config_nolock(void)
 				dump_output_comp = 0;
 			}
 		}
+#endif
 
 		if (cmdq_handle == NULL) {
 			ret = cmdqRecCreate(CMDQ_SCENARIO_PRIMARY_DISP,
@@ -6663,6 +6665,7 @@ static int _config_ovl_input(struct disp_frame_cfg_t *cfg,
 	}
 #endif
 
+#ifdef CONFIG_MTK_FB_SUPPORT_ASSERTION_LAYER
 	if (dump_output) {
 		kfree(draw);
 		draw = NULL;
@@ -6744,6 +6747,7 @@ static int _config_ovl_input(struct disp_frame_cfg_t *cfg,
 			}
 		}
 	}
+#endif /* CONFIG_MTK_FB_SUPPORT_ASSERTION_LAYER */
 
 	ret = dpmgr_path_config(disp_handle, data_config, cmdq_handle);
 
@@ -6947,12 +6951,14 @@ static int primary_frame_cfg_input(struct disp_frame_cfg_t *cfg)
 		mem_config.fmt = decouple_wdma_config.outputFormat;
 		mmprofile_log_ex(ddp_mmp_get_events()->primary_wdma_config,
 			MMPROFILE_FLAG_PULSE, pgc->dc_buf_id, wdma_mva);
+#ifdef CONFIG_MTK_FB_SUPPORT_ASSERTION_LAYER
 		show_layers_va = decouple_buffer_info[pgc->dc_buf_id]->va;
 		DAL_CHECK_MFC_RET(MFC_Open(&show_mfc_handle,
 			decouple_buffer_info[pgc->dc_buf_id]->va,
 			DISP_GetScreenWidth(), DISP_GetScreenHeight(),
 			3, color_wdma[0], DAL_COLOR_OPAQUE));
 		DAL_CHECK_MFC_RET(MFC_SetScale(show_mfc_handle, 4));
+#endif
 	}
 done:
 	return ret;

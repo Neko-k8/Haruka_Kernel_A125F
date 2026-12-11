@@ -415,7 +415,7 @@ void persistent_ram_zap(struct persistent_ram_zone *prz)
 	persistent_ram_update_header_ecc(prz);
 }
 
-#ifdef CONFIG_SEC_DEBUG
+#if defined(CONFIG_SEC_DEBUG) || defined(CONFIG_SEC_EXT)
 void *persistent_ram_vmap(phys_addr_t start, size_t size,
 		unsigned int memtype)
 #else

@@ -1512,7 +1512,9 @@ static void process_dbg_opt(const char *opt)
 
 		DISPMSG("change mipi_date_rate to %dMhz\n",
 			mipi_date_rate);
-	} else if (strncmp(opt, "dump_output:", 12) == 0) {
+	}
+#ifdef CONFIG_MTK_FB_SUPPORT_ASSERTION_LAYER
+	else if (strncmp(opt, "dump_output:", 12) == 0) {
 		if (strncmp(opt + 12, "on", 2) == 0)
 			dump_output = 1;
 		else if (strncmp(opt + 12, "off", 3) == 0) {
@@ -1548,6 +1550,7 @@ static void process_dbg_opt(const char *opt)
 		} else
 			DISPERR("error to parse cmd %s\n", opt);
 	}
+#endif /* CONFIG_MTK_FB_SUPPORT_ASSERTION_LAYER */
 
 #ifdef CONFIG_MTK_ENG_BUILD
 	if (strncmp(opt, "rdma_threshold:", 15) == 0) {
