@@ -17,6 +17,17 @@
 #include <trace/events/power.h>
 #include "cpufreq_schedutil.h"
 
+/*
+ * Upward frequency changes have to be as fast as possible, but while a
+ * workload is active the scheduler utilization often dips briefly between
+ * two bursts of work (most notably between two UI frames). Dropping the
+ * frequency right away in that window forces an immediate ramp-up again
+ * and adds latency to the next burst, so keep a longer default down rate
+ * limit (20 ms covers one 60 Hz frame plus some slack). It only delays
+ * downward transitions; ramp-up is not affected.
+ */
+#define SUGOV_DEFAULT_DOWN_RATE_LIMIT_US	20000U
+
 void (*cpufreq_notifier_fp)(int cluster_id, unsigned long freq);
 EXPORT_SYMBOL(cpufreq_notifier_fp);
 
@@ -976,6 +987,7 @@ static int sugov_init(struct cpufreq_policy *policy)
 {
 	struct sugov_policy *sg_policy;
 	struct sugov_tunables *tunables;
+	unsigned int transition_delay_us;
 	int ret = 0;
 
 	/* State should be equivalent to EXIT */
@@ -1014,8 +1026,10 @@ static int sugov_init(struct cpufreq_policy *policy)
 		goto stop_kthread;
 	}
 
-	tunables->up_rate_limit_us = cpufreq_policy_transition_delay_us(policy);
-	tunables->down_rate_limit_us = cpufreq_policy_transition_delay_us(policy);
+	transition_delay_us = cpufreq_policy_transition_delay_us(policy);
+	tunables->up_rate_limit_us = transition_delay_us;
+	tunables->down_rate_limit_us = max(transition_delay_us,
+					   SUGOV_DEFAULT_DOWN_RATE_LIMIT_US);
 
 	policy->governor_data = sg_policy;
 	sg_policy->tunables = tunables;
