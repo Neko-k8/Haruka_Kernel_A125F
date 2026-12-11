@@ -220,8 +220,7 @@ struct last_reboot_reason {
 	/* - SEC Feature - */
 };
 
-#if defined(CONFIG_MTK_AEE_FEATURE) || \
-	(defined(CONFIG_SEC_REBOOT) && defined(CONFIG_SEC_DEBUG))
+#if defined(CONFIG_MTK_AEE_FEATURE) || defined(CONFIG_SEC_REBOOT)
 /* aee sram flags save */
 #define RR_BASE(stage)	\
 	((void *)mboot_params_buffer + mboot_params_buffer->off_##stage)

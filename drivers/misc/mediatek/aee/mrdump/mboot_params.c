@@ -32,13 +32,13 @@
 #include "mboot_params_internal.h"
 #include "mrdump_helper.h"
 #include "mrdump_private.h"
-#ifdef CONFIG_SEC_DEBUG
+#if defined(CONFIG_SEC_DEBUG) || defined(CONFIG_SEC_REBOOT)
 #include <linux/sec_debug.h>
 #endif
 
 #define MBOOT_PARAMS_HEADER_STR_LEN 1024
 
-#ifndef CONFIG_SEC_DEBUG
+#if !defined(CONFIG_SEC_DEBUG) && !defined(CONFIG_SEC_REBOOT)
 #define THERMAL_RESERVED_TZS (10)
 #endif
 static int thermal_num = THERMAL_RESERVED_TZS;
@@ -54,7 +54,7 @@ static u32 mbootlog_buf_len = SZ_128K;
 static u32 mbootlog_first_idx;
 static u32 mbootlog_size;
 
-#ifndef CONFIG_SEC_DEBUG
+#if !defined(CONFIG_SEC_DEBUG) && !defined(CONFIG_SEC_REBOOT)
 #define CPU_NUMS 8
 /*
  *  This group of API call by sub-driver module to report reboot reasons
@@ -222,7 +222,7 @@ struct reboot_reason_lk {
 	u32 data[0];
 };
 
-#ifndef CONFIG_SEC_DEBUG
+#if !defined(CONFIG_SEC_DEBUG) && !defined(CONFIG_SEC_REBOOT)
 struct mboot_params_buffer {
 	uint32_t sig;
 	/* for size comptible */
@@ -242,7 +242,8 @@ struct mboot_params_buffer {
 #define REBOOT_REASON_SIG (0x43474244)	/* DBRR */
 static int FIQ_log_size = sizeof(struct mboot_params_buffer);
 
-#ifdef CONFIG_SEC_DEBUG
+#if defined(CONFIG_SEC_DEBUG) || defined(CONFIG_MTK_AEE_FEATURE) || \
+	defined(CONFIG_SEC_REBOOT)
 struct mboot_params_buffer *mboot_params_buffer;
 #else
 static struct mboot_params_buffer *mboot_params_buffer;
@@ -559,7 +560,7 @@ static int __init mboot_params_init(struct mboot_params_buffer *buffer,
 	register_console(&mboot_params);
 #endif
 #endif
-#ifdef CONFIG_SEC_DEBUG
+#ifdef CONFIG_SEC_REBOOT
 	/* Initialize flags */
 	LAST_RR_SET(is_upload, UPLOAD_MAGIC_UPLOAD);
 	LAST_RR_SET(upload_reason, UPLOAD_CAUSE_INIT);
@@ -763,7 +764,7 @@ int __init mrdump_module_init_mboot_params(void)
 console_initcall(mboot_params_early_init);
 #endif
 
-#ifndef CONFIG_SEC_DEBUG
+#if !defined(CONFIG_SEC_DEBUG) && !defined(CONFIG_SEC_REBOOT)
 /* aee sram flags save */
 #define RR_BASE(stage)	\
 	((void *)mboot_params_buffer + mboot_params_buffer->off_##stage)

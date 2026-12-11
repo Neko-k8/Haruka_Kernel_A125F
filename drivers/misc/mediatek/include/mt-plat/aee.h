@@ -257,7 +257,7 @@ int aed_get_status(void);
 int aee_is_printk_too_much(const char *module);
 
 #if !defined(CONFIG_MTK_AEE_FEATURE) && \
-	!(defined(CONFIG_SEC_REBOOT) && defined(CONFIG_SEC_DEBUG))
+	!defined(CONFIG_SEC_REBOOT)
 static inline void aee_sram_printk(const char *fmt, ...)
 {
 }
