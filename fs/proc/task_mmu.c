@@ -1711,27 +1711,14 @@ static ssize_t pagemap_read(struct file *file, char __user *buf,
 		ret = mmap_read_lock_killable(mm);
 		if (ret)
 			goto out_free;
-		ret = walk_page_range(start_vaddr, end, &pagemap_walk);
 #ifdef CONFIG_KSU_SUSFS_SUS_MAP
-		if (pm.pos > 0) {
-			unsigned long walk_end = start_vaddr +
-				((unsigned long)pm.pos << PAGE_SHIFT);
-
-			for (vma = find_vma(mm, start_vaddr);
-			     vma && vma->vm_start < walk_end;
-			     vma = vma->vm_next) {
-				unsigned long s, e;
-
-				if (!vma->vm_file ||
-				    !SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))
-					continue;
-				s = max(vma->vm_start, start_vaddr);
-				e = min(vma->vm_end, walk_end);
-				if (s < e)
-					memset(&pm.buffer[(s - start_vaddr) >> PAGE_SHIFT], 0,
-					       ((e - s) >> PAGE_SHIFT) * PM_ENTRY_BYTES);
-			}
-		}
+		vma = find_vma(mm, start_vaddr);
+		if (vma && vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))
+			goto bypass_orig_flow;
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MAP
+ 		ret = walk_page_range(start_vaddr, end, &pagemap_walk);
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+bypass_orig_flow:
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_MAP
 		mmap_read_unlock(mm);
 		start_vaddr = end;
