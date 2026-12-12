@@ -1557,7 +1557,7 @@ INT32 wmt_plat_wake_lock_ctrl(ENUM_WL_OP opId)
 
 	if (opId == WL_OP_GET)
 		++counter;
-	else if (opId == WL_OP_PUT)
+	else if (opId == WL_OP_PUT && counter > 0)
 		--counter;
 
 	osal_unlock_sleepable_lock(&gOsSLock);

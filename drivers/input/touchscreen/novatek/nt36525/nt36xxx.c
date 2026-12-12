@@ -2898,8 +2898,7 @@ static void nvt_ts_early_resume(struct device *dev)
 		ts->early_resume_cnt = 0;
 
 	if (ts->power_status == LP_MODE_STATUS) {
-		if (device_may_wakeup(&ts->client->dev))
-			disable_irq_wake(ts->client->irq);
+		disable_irq_wake(ts->client->irq);
 
 		nvt_irq_enable(false);
 

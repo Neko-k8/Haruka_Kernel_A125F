@@ -4154,10 +4154,10 @@ static void msdc_ops_request(struct mmc_host *mmc, struct mmc_request *mrq)
 
 	/* SDIO need check lock dvfs */
 
+end:
 	if ((host->hw->host_function == MSDC_SDIO) &&
 	    (host->trans_lock->active))
 		__pm_relax(host->trans_lock);
-end:
 	return;
 }
 

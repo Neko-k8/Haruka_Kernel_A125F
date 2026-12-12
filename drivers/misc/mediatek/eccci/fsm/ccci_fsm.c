@@ -375,6 +375,7 @@ static void fsm_routine_start(struct ccci_fsm_ctl *ctl,
 	}
 	if (needforcestop) {
 		fsm_finish_command(ctl, cmd, -1);
+		__pm_relax(ctl->wakelock);
 		return;
 	}
 	/* 4. check result, finish command */
