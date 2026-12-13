@@ -373,6 +373,7 @@ void save_bmp(const char *file_name, void *buf, int w, int h)
 	set_fs(fs);
 }
 
+#ifdef CONFIG_MTK_FB_SUPPORT_ASSERTION_LAYER
 static void bmp_adjust(void *buf, int size, int w, int h)
 {
 	int hpos, vpos;
@@ -400,6 +401,7 @@ static void bmp_adjust(void *buf, int size, int w, int h)
 	}
 	vfree(temp);
 }
+#endif /* CONFIG_MTK_FB_SUPPORT_ASSERTION_LAYER */
 
 struct test_buf_info {
 	struct ion_client *ion_client;

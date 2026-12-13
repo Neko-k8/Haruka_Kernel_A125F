@@ -3229,9 +3229,11 @@ static int _decouple_update_rdma_config_nolock(void)
 	int interface_fence = 0;
 	int layer = 0;
 	int ret = 0;
+#ifdef CONFIG_MTK_FB_SUPPORT_ASSERTION_LAYER
 	int composed_size =
 		disp_helper_get_option(DISP_OPT_FAKE_LCM_HEIGHT) *
 		disp_helper_get_option(DISP_OPT_FAKE_LCM_WIDTH) * 3;
+#endif
 
 	if (primary_display_is_decouple_mode()) {
 		static struct cmdqRecStruct *cmdq_handle;
@@ -6335,7 +6337,9 @@ static int _config_ovl_input(struct disp_frame_cfg_t *cfg,
 	struct disp_rect total_dirty_roi = {0, 0, 0, 0};
 	static long long total_ori;
 	static long long total_partial;
+#ifdef CONFIG_MTK_FB_SUPPORT_ASSERTION_LAYER
 	int j, l_num;
+#endif
 #ifdef CONFIG_MTK_HIGH_FRAME_RATE
 	unsigned int overlap_num;
 	unsigned int _timing_fps = 6000;/*real vact timing fps * 100*/
