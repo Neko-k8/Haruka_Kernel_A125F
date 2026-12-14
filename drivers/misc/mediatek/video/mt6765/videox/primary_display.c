@@ -4579,9 +4579,12 @@ int primary_display_wait_for_vsync(void *config)
 	}
 
 out:
-	c->vsync_ts = ts;
-	c->vsync_cnt++;
-	c->lcm_fps = pgc->lcm_refresh_rate;
+	/* callers such as mtkfb_waitVsync() only need to wait for the vsync */
+	if (c) {
+		c->vsync_ts = ts;
+		c->vsync_cnt++;
+		c->lcm_fps = pgc->lcm_refresh_rate;
+	}
 
 	return ret;
 }
