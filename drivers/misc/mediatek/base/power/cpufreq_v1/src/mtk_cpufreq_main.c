@@ -913,14 +913,26 @@ void _mt_cpufreq_dvfs_request_wrapper(struct mt_cpu_dvfs *p, int new_opp_idx,
 					cpu_dvfs_get_freq_by_idx(pp,
 					pp->idx_opp_ppm_base);
 
-				ignore_ppm = 0;
-				if ((pp->idx_opp_tbl >= pp->mt_policy->max) &&
-				(pp->idx_opp_tbl <= pp->mt_policy->min)) {
+				/*
+				 * idx_opp_ppm_limit is the highest allowed
+				 * frequency OPP and idx_opp_ppm_base the lowest
+				 * one, so compare OPP indices rather than the
+				 * kHz values cached in mt_policy.
+				 */
+				ignore_ppm = 1;
+				if (pp->idx_opp_ppm_limit != -1 &&
+				    pp->idx_opp_tbl < pp->idx_opp_ppm_limit)
+					ignore_ppm = 0;
+				if (pp->idx_opp_ppm_base != -1 &&
+				    pp->idx_opp_tbl > pp->idx_opp_ppm_base)
+					ignore_ppm = 0;
+
+				if (ignore_ppm) {
 					cpufreq_ver
 		("idx = %d, idx_opp_ppm_base = %d, idx_opp_ppm_limit = %d\n",
-					pp->idx_opp_tbl, pp->mt_policy->min,
-					pp->mt_policy->max);
-					ignore_ppm = 1;
+					pp->idx_opp_tbl,
+					pp->idx_opp_ppm_base,
+					pp->idx_opp_ppm_limit);
 				}
 
 				cpufreq_para_unlock(para_flags);
