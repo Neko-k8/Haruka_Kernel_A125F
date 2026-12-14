@@ -533,6 +533,7 @@ slowest_domain_idle_prefer_pull(int this_cpu, struct task_struct **p,
 	}
 
 	if (backup_task) {
+		*p = backup_task;
 		*target = cpu_rq(backup_cpu);
 		return;
 	}
