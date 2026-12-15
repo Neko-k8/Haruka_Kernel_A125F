@@ -108,8 +108,8 @@
 		};
 
 		opp15 {
-			opp-hz = <0x00 0x89267940>;
-			opp-microvolt = <0x11121e>;
+			opp-hz = <0x00 0x959b8f80>;
+			opp-microvolt = <0x138ce2>;
 		};
 	};
 
@@ -194,8 +194,8 @@
 		};
 
 		opp15 {
-			opp-hz = <0x00 0x6b49d200>;
-			opp-microvolt = <0x11121e>;
+			opp-hz = <0x00 0x7d2b7500>;
+			opp-microvolt = <0x1312d0>;
 		};
 	};
 
@@ -302,7 +302,7 @@
 			compatible = "arm,cortex-a53";
 			reg = <0x00>;
 			enable-method = "psci";
-			clock-frequency = <0x89267940>;
+			clock-frequency = <0x959b8f80>;
 			operating-points-v2 = <0x05>;
 			dynamic-power-coefficient = <0x113>;
 			capacity-dmips-mhz = <0x400>;
@@ -315,7 +315,7 @@
 			compatible = "arm,cortex-a53";
 			reg = <0x01>;
 			enable-method = "psci";
-			clock-frequency = <0x89267940>;
+			clock-frequency = <0x959b8f80>;
 			operating-points-v2 = <0x05>;
 			dynamic-power-coefficient = <0x113>;
 			capacity-dmips-mhz = <0x400>;
@@ -328,7 +328,7 @@
 			compatible = "arm,cortex-a53";
 			reg = <0x02>;
 			enable-method = "psci";
-			clock-frequency = <0x89267940>;
+			clock-frequency = <0x959b8f80>;
 			operating-points-v2 = <0x05>;
 			dynamic-power-coefficient = <0x113>;
 			capacity-dmips-mhz = <0x400>;
@@ -341,7 +341,7 @@
 			compatible = "arm,cortex-a53";
 			reg = <0x03>;
 			enable-method = "psci";
-			clock-frequency = <0x89267940>;
+			clock-frequency = <0x959b8f80>;
 			operating-points-v2 = <0x05>;
 			dynamic-power-coefficient = <0x113>;
 			capacity-dmips-mhz = <0x400>;
@@ -354,7 +354,7 @@
 			compatible = "arm,cortex-a53";
 			reg = <0x100>;
 			enable-method = "psci";
-			clock-frequency = <0x6b49d200>;
+			clock-frequency = <0x7d2b7500>;
 			operating-points-v2 = <0x0d>;
 			dynamic-power-coefficient = <0x55>;
 			capacity-dmips-mhz = <0x321>;
@@ -367,7 +367,7 @@
 			compatible = "arm,cortex-a53";
 			reg = <0x101>;
 			enable-method = "psci";
-			clock-frequency = <0x6b49d200>;
+			clock-frequency = <0x7d2b7500>;
 			operating-points-v2 = <0x0d>;
 			dynamic-power-coefficient = <0x55>;
 			capacity-dmips-mhz = <0x321>;
@@ -380,7 +380,7 @@
 			compatible = "arm,cortex-a53";
 			reg = <0x102>;
 			enable-method = "psci";
-			clock-frequency = <0x6b49d200>;
+			clock-frequency = <0x7d2b7500>;
 			operating-points-v2 = <0x0d>;
 			dynamic-power-coefficient = <0x55>;
 			capacity-dmips-mhz = <0x321>;
@@ -393,7 +393,7 @@
 			compatible = "arm,cortex-a53";
 			reg = <0x103>;
 			enable-method = "psci";
-			clock-frequency = <0x6b49d200>;
+			clock-frequency = <0x7d2b7500>;
 			operating-points-v2 = <0x0d>;
 			dynamic-power-coefficient = <0x55>;
 			capacity-dmips-mhz = <0x321>;
