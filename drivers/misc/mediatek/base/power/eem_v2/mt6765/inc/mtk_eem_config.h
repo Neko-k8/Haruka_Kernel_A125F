@@ -98,7 +98,7 @@
 
 /* common part: for cci, LL, L */
 #define VBOOT_VAL		(0x30)
-#define VMAX_VAL		(0x64)
+#define VMAX_VAL		(0x80)
 #define VMIN_VAL		(0x10)
 #define VCO_VAL			(0x10)
 #define DVTFIXED_VAL		(0x8)
