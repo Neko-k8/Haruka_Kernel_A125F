@@ -139,7 +139,6 @@ inline int cpu_prefer(struct task_struct *task)
 	if (cpu_prefer == SCHED_PREFER_LITTLE &&
 		schedtune_task_boost(task))
 		cpu_prefer = SCHED_PREFER_NONE;
-	}
 	return cpu_prefer;
 }
 #else

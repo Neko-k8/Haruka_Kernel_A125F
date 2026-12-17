@@ -18,6 +18,10 @@
 #include "boost_ctrl.h"
 #include "mtk_perfmgr_internal.h"
 
+#ifdef CONFIG_MTK_GPU_SUPPORT
+#include <mt-plat/mtk_gpu_utility.h>
+#endif
+
 
 
 #define MAX_CORE (8)
@@ -143,6 +147,10 @@ static int ktchboost_thread(void *ptr)
 		set_freq(event, core, freq);
 		update_eas_uclamp_min(EAS_UCLAMP_KIR_TOUCH, CGROUP_TA,
 				      event ? TOUCH_BOOST_EAS : 0);
+#ifdef CONFIG_MTK_GPU_SUPPORT
+		if (event)
+			mtk_boost_gpu_freq();
+#endif
 		mutex_unlock(&ktchboost.apply_lock);
 	}
 	return 0;

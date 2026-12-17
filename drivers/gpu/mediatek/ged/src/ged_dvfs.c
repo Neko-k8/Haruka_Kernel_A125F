@@ -1476,9 +1476,6 @@ static bool ged_dvfs_policy(
 #ifdef ENABLE_COMMON_DVFS
 static void ged_dvfs_freq_input_boostCB(unsigned int ui32BoostFreqID)
 {
-	if (g_iSkipCount > 0)
-		return;
-
 	if (boost_gpu_enable == 0)
 		return;
 
@@ -1496,9 +1493,6 @@ static void ged_dvfs_freq_input_boostCB(unsigned int ui32BoostFreqID)
 
 static void ged_dvfs_freq_thermal_limitCB(unsigned int ui32LimitFreqID)
 {
-	if (g_iSkipCount > 0)
-		return;
-
 	if (ui32LimitFreqID == 0) /* thermal event disable */
 		ged_dvfs_vsync_offset_event_switch(
 			GED_DVFS_VSYNC_OFFSET_THERMAL_EVENT, GED_FALSE);
@@ -1897,6 +1891,7 @@ void ged_dvfs_run(unsigned long t, long phase, unsigned long ul3DFenceDoneTime)
 {
 	unsigned long ui32IRQFlags;
 	unsigned int gpu_freq_pre;
+	bool policy_changed;
 
 	mutex_lock(&gsDVFSLock);
 
@@ -1910,10 +1905,6 @@ void ged_dvfs_run(unsigned long t, long phase, unsigned long ul3DFenceDoneTime)
 			__func__, gpu_dvfs_enable);
 		goto EXIT_ged_dvfs_run;
 	}
-
-	/* SKIP for keeping boost freq */
-	if (g_dvfs_skip_round > 0)
-		g_dvfs_skip_round--;
 
 	if (g_iSkipCount > 0) {
 		gpu_power = 0;
@@ -1958,9 +1949,13 @@ void ged_dvfs_run(unsigned long t, long phase, unsigned long ul3DFenceDoneTime)
 #endif
 		{
 			/* timer-backup DVFS use only */
-			if (ged_dvfs_policy(gpu_loading,
+			policy_changed = ged_dvfs_policy(gpu_loading,
 				&g_ui32FreqIDFromPolicy, t, phase,
-				ul3DFenceDoneTime, false)) {
+				ul3DFenceDoneTime, false);
+			if (g_dvfs_skip_round > 0) {
+				/* Keep the frequency boosted by input boost */
+				g_dvfs_skip_round--;
+			} else if (policy_changed) {
 				gpu_freq_pre = mt_gpufreq_get_cur_freq();
 				g_computed_freq_id = g_ui32FreqIDFromPolicy;
 				ged_dvfs_gpu_freq_commit(g_ui32FreqIDFromPolicy,
@@ -2249,6 +2244,7 @@ GED_ERROR ged_dvfs_system_init(void)
 	/* initial as locked, signal when vsync_sw_notify */
 #ifdef ENABLE_COMMON_DVFS
 	gpu_dvfs_enable = 1;
+	boost_gpu_enable = 1;
 
 	g_iSkipCount = MTK_DEFER_DVFS_WORK_MS / MTK_DVFS_SWITCH_INTERVAL_MS;
 

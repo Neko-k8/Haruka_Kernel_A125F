@@ -12,5 +12,7 @@
 #
 
 
+ccflags-y += -I$(srctree)/drivers/gpu/mediatek/
+
 obj-y +=ktch.o
 
