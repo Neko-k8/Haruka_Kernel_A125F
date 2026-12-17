@@ -517,6 +517,9 @@ static int init_rootdomain(struct root_domain *rd)
 		goto free_cpudl;
 
 	init_max_cpu_capacity(&rd->max_cpu_capacity);
+	rd->max_cap_orig_cpu = -1;
+	rd->min_cap_orig_cpu = -1;
+	rd->mid_cap_orig_cpu = -1;
 
 	return 0;
 
@@ -2013,6 +2016,24 @@ build_sched_domains(const struct cpumask *cpu_map, struct sched_domain_attr *att
 			claim_allocations(i, sd);
 			init_sched_groups_capacity(i, sd);
 		}
+	}
+
+	/* Record the first CPUs with minimum and maximum original capacity. */
+	d.rd->min_cap_orig_cpu = -1;
+	d.rd->max_cap_orig_cpu = -1;
+	d.rd->mid_cap_orig_cpu = -1;
+	for_each_cpu(i, cpu_map) {
+		unsigned long cap = arch_scale_cpu_capacity(NULL, i);
+
+		if (d.rd->min_cap_orig_cpu < 0 ||
+		    cap < arch_scale_cpu_capacity(NULL,
+						  d.rd->min_cap_orig_cpu))
+			d.rd->min_cap_orig_cpu = i;
+
+		if (d.rd->max_cap_orig_cpu < 0 ||
+		    cap > arch_scale_cpu_capacity(NULL,
+						  d.rd->max_cap_orig_cpu))
+			d.rd->max_cap_orig_cpu = i;
 	}
 
 	/* Attach the domains */

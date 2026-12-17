@@ -39,7 +39,7 @@ EXPORT_SYMBOL(topo_ctrl_get_nr_clusters);
 /***************************************/
 static void topo_platform_init(void)
 {
-	int i, j, bit = 0, cpu, clus_id;
+	int i, cpu, clus_id;
 
 	/* get cluster num */
 	topo_cluster_num = arch_nr_clusters();
@@ -54,58 +54,49 @@ static void topo_platform_init(void)
 	}
 
 	/* init value */
-	for (i = 0; i < topo_cluster_num; i++)
+	for (i = 0; i < topo_cluster_num; i++) {
 		topo_cluster_info[i].core_num = 0;
-
-	/* calculate cpu number */
-	for_each_possible_cpu(cpu) {
-		clus_id = arch_cpu_cluster_id(cpu);
-		if (clus_id < topo_cluster_num && clus_id >= 0)
-			topo_cluster_info[clus_id].core_num += 1;
+		topo_cluster_info[i].cpu_id = 0;
+		cpumask_clear(&topo_cluster_info[i].cpus);
 	}
 
-	for (i = 0; i < topo_cluster_num; i++) {
-		if (i > 0)
-			topo_cluster_info[i].cpu_id =
-				topo_cluster_info[i-1].cpu_id +
-				topo_cluster_info[i-1].core_num;
-		else
-			topo_cluster_info[i].cpu_id = 0;
+	/* Map real possible CPU ids to their clusters. */
+	for_each_possible_cpu(cpu) {
+		clus_id = arch_cpu_cluster_id(cpu);
+		if (clus_id < 0 || clus_id >= topo_cluster_num)
+			continue;
 
-		cpumask_clear(&topo_cluster_info[i].cpus);
-
-		for (j = 0; j < topo_cluster_info[i].core_num; j++) {
-			cpumask_set_cpu(bit, &topo_cluster_info[i].cpus);
-			bit++;
-		}
+		if (topo_cluster_info[clus_id].core_num == 0)
+			topo_cluster_info[clus_id].cpu_id = cpu;
+		topo_cluster_info[clus_id].core_num++;
+		cpumask_set_cpu(cpu, &topo_cluster_info[clus_id].cpus);
 	}
 }
 
 static void calc_min_cpucap(void)
 {
-
-	int i, cpu_num = 0, min = INT_MAX, max = 0;
-	int cpu;
-	struct cpumask cpus;
-	struct cpumask cpu_online_cpumask;
+	int i, cpu, min = INT_MAX, max = 0;
 	unsigned long cap_orig;
 
-	for (i = 0; i < topo_cluster_num ; i++) {
-		memcpy(&cpus, &topo_cluster_info[i].cpus,
-			sizeof(struct cpumask));
-		cpumask_and(&cpu_online_cpumask,
-				&cpus, cpu_possible_mask);
+	s_clstr_core = 0;
+	b_clstr_core = 0;
 
-		calc_cpu_num[i] = cpumask_weight(&cpu_online_cpumask);
+	if (topo_cluster_num <= 0 || !topo_cluster_info ||
+	    !calc_cpu_cap || !calc_cpu_num)
+		return;
 
-		for_each_possible_cpu(cpu) {
-			if (arch_cpu_cluster_id(cpu) == i) {
-				cap_orig = capacity_orig_of(cpu);
-				break;
-			}
-		}
+	for (i = 0; i < topo_cluster_num; i++) {
+		calc_cpu_num[i] = cpumask_weight(&topo_cluster_info[i].cpus);
+
+		cap_orig = 0;
+		cpu = cpumask_first(&topo_cluster_info[i].cpus);
+		if (cpu < nr_cpu_ids)
+			cap_orig = capacity_orig_of(cpu);
 
 		calc_cpu_cap[i] = (int)cap_orig;
+
+		if (!cap_orig)
+			continue;
 
 		if (calc_cpu_cap[i] < min) {
 			s_clstr_core = i;
@@ -115,7 +106,6 @@ static void calc_min_cpucap(void)
 			b_clstr_core = i;
 			max = calc_cpu_cap[i];
 		}
-		cpu_num += calc_cpu_num[i];
 	}
 }
 
@@ -219,6 +209,8 @@ int topo_ctrl_init(struct proc_dir_entry *parent)
 
 	topo_cluster_num = 0;
 	topo_cluster_info = NULL;
+	s_clstr_core = 0;
+	b_clstr_core = 0;
 	topo_platform_init();
 
 	if (topo_cluster_num > 0) {
@@ -226,13 +218,22 @@ int topo_ctrl_init(struct proc_dir_entry *parent)
 			sizeof(int), GFP_KERNEL);
 		calc_cpu_num =  kcalloc(topo_cluster_num,
 			sizeof(int), GFP_KERNEL);
-		if (!calc_cpu_cap || !calc_cpu_num)
+		if (!calc_cpu_cap || !calc_cpu_num) {
+			kfree(calc_cpu_cap);
+			kfree(calc_cpu_num);
+			calc_cpu_cap = NULL;
+			calc_cpu_num = NULL;
+			kfree(topo_cluster_info);
+			topo_cluster_info = NULL;
+			topo_cluster_num = 0;
+			ret = -ENOMEM;
 			goto out;
+		}
+		calc_min_cpucap();
 	} else {
 		calc_cpu_cap = NULL;
 		calc_cpu_num = NULL;
 	}
-	calc_min_cpucap();
 
 out:
 	return ret;

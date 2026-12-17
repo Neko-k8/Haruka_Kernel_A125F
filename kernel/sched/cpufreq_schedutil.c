@@ -592,6 +592,19 @@ static void sugov_update_single(struct update_util_data *hook, u64 time,
 	max = sg_cpu->max;
 	util = sugov_iowait_apply(sg_cpu, time, util, max);
 	next_f = get_next_freq(sg_policy, util, max);
+#ifdef CONFIG_MTK_TINYSYS_SSPM_SUPPORT
+	/*
+	 * Snap the requested frequency to a supported OPP before comparing it
+	 * with the previous request, and never pass 0 (DVFS not ready yet) to
+	 * the driver/notifier. Keep need_freq_update set on failure so the next
+	 * call retries even if the raw frequency did not change.
+	 */
+	next_f = mt_cpufreq_find_close_freq(cid, next_f);
+	if (!next_f) {
+		sg_policy->need_freq_update = true;
+		return;
+	}
+#endif
 	/*
 	 * Do not reduce the frequency if the CPU has not been idle
 	 * recently, as the reduction is likely to be premature then.
@@ -699,7 +712,13 @@ sugov_update_shared(struct update_util_data *hook, u64 time, unsigned int flags)
 		next_f = sugov_next_freq_shared(sg_cpu, time);
 
 #ifdef CONFIG_MTK_TINYSYS_SSPM_SUPPORT
-		{
+		if (!next_f) {
+			/*
+			 * SSPM DVFS is not ready yet (mt_cpufreq_find_close_freq()
+			 * returned 0). Force a recomputation on the next call.
+			 */
+			sg_policy->need_freq_update = true;
+		} else {
 			unsigned int prev_f = sg_policy->next_freq;
 			u64 prev_time = sg_policy->last_freq_update_time;
 			int ret;
@@ -714,6 +733,7 @@ sugov_update_shared(struct update_util_data *hook, u64 time, unsigned int flags)
 								 prev_f,
 								 prev_time);
 				} else {
+					sg_policy->policy->cur = next_f;
 					__cpufreq_notifier_fp(cid, next_f);
 				}
 			} else {

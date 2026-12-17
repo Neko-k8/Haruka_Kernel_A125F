@@ -12,6 +12,7 @@
 #include <linux/slab.h>
 #include <linux/kthread.h>
 #include <linux/input.h>
+#include <linux/mutex.h>
 
 #include "tchbst.h"
 #include "boost_ctrl.h"
@@ -23,12 +24,18 @@
 #define MAX_FREQ (20000000)
 #define TARGET_CORE (-1)
 #define TARGET_FREQ (1183000)
+/* Keep the big cluster responsive for UI bursts during touch interaction. */
+#define TOUCH_BOOST_FREQ_BIG (1617000)
+#define MAX_CLUSTERS (4)
 
 struct boost {
 	spinlock_t touch_lock;
+	struct mutex apply_lock;
 	wait_queue_head_t wq;
 	struct task_struct *thread;
+	struct hrtimer touch_timer;
 	int touch_event;
+	bool release_pending;
 	atomic_t event;
 };
 
@@ -54,21 +61,56 @@ int ktch_get_target_freq(void)
 
 void set_freq(int enable, int core, int freq)
 {
-	struct cpu_ctrl_data freq_to_set[perfmgr_clusters];
-	int i, targetclu;
+	struct cpu_ctrl_data freq_to_set[MAX_CLUSTERS];
+	int i, min_clu, max_clu;
 
-	targetclu = get_min_clstr_cap();
+	if (perfmgr_clusters <= 0 || perfmgr_clusters > MAX_CLUSTERS)
+		return;
 
-	for (i = 0 ; i < perfmgr_clusters ; i++) {
+	min_clu = get_min_clstr_cap();
+	max_clu = get_max_clstr_cap();
+
+	for (i = 0; i < perfmgr_clusters; i++) {
 		freq_to_set[i].min = -1;
 		freq_to_set[i].max = -1;
 	}
 
-	if (enable)
-		freq_to_set[targetclu].min = freq;
+	if (enable) {
+		if (min_clu >= 0 && min_clu < perfmgr_clusters)
+			freq_to_set[min_clu].min = freq;
+
+		if (max_clu >= 0 && max_clu < perfmgr_clusters) {
+			if (max_clu == min_clu)
+				freq_to_set[max_clu].min = freq;
+			else
+				freq_to_set[max_clu].min =
+					MAX(freq, TOUCH_BOOST_FREQ_BIG);
+		}
+	}
 
 	update_userlimit_cpu_freq(CPU_KIR_PERFTOUCH,
 			perfmgr_clusters, freq_to_set);
+}
+
+static enum hrtimer_restart ktch_touch_timeout(struct hrtimer *timer)
+{
+	struct boost *b = container_of(timer, struct boost, touch_timer);
+	unsigned long flags;
+	bool wake = false;
+
+	spin_lock_irqsave(&b->touch_lock, flags);
+	if (b->touch_event && b->release_pending) {
+		b->touch_event = 0;
+		b->release_pending = 0;
+		atomic_set(&b->event, 1);
+		wake = true;
+	}
+	spin_unlock_irqrestore(&b->touch_lock, flags);
+
+	if (wake)
+		wake_up(&b->wq);
+
+	return HRTIMER_NORESTART;
 }
 
 static int ktchboost_thread(void *ptr)
@@ -91,8 +133,9 @@ static int ktchboost_thread(void *ptr)
 
 		atomic_set(&ktchboost.event, 0);
 
+		mutex_lock(&ktchboost.apply_lock);
 		spin_lock_irqsave(&ktchboost.touch_lock, flags);
-		event = ktchboost.touch_event;
+		event = ktchboost.touch_event && ktch_mgr_enable;
 		core = ktch_mgr_core;
 		freq = ktch_mgr_freq;
 		spin_unlock_irqrestore(&ktchboost.touch_lock, flags);
@@ -100,7 +143,7 @@ static int ktchboost_thread(void *ptr)
 		set_freq(event, core, freq);
 		update_eas_uclamp_min(EAS_UCLAMP_KIR_TOUCH, CGROUP_TA,
 				      event ? TOUCH_BOOST_EAS : 0);
-
+		mutex_unlock(&ktchboost.apply_lock);
 	}
 	return 0;
 }
@@ -130,11 +173,18 @@ static ssize_t perfmgr_tb_enable_write(struct file *filp, const char *ubuf,
 	ktch_mgr_enable = val;
 	if (!val) {
 		ktchboost.touch_event = 0;
+		ktchboost.release_pending = 0;
 		atomic_set(&ktchboost.event, 1);
 	}
 	spin_unlock_irqrestore(&ktchboost.touch_lock, flags);
-	if (!val)
+	if (!val) {
+		hrtimer_try_to_cancel(&ktchboost.touch_timer);
 		wake_up(&ktchboost.wq);
+		mutex_lock(&ktchboost.apply_lock);
+		set_freq(0, 0, 0);
+		update_eas_uclamp_min(EAS_UCLAMP_KIR_TOUCH, CGROUP_TA, 0);
+		mutex_unlock(&ktchboost.apply_lock);
+	}
 
 	return cnt;
 }
@@ -276,20 +326,42 @@ static void dbs_input_event(struct input_handle *handle, unsigned int type,
 		unsigned int code, int value)
 {
 	unsigned long flags;
+	bool wake = false, start_timer = false;
 
-	if (!READ_ONCE(ktch_mgr_enable))
+	if ((type != EV_KEY) || (code != BTN_TOUCH))
 		return;
 
-	if ((type == EV_KEY) && (code == BTN_TOUCH)) {
-		pr_debug("input cb, type:%d, code:%d, value:%d\n",
-				type, code, value);
-		spin_lock_irqsave(&ktchboost.touch_lock, flags);
-		ktchboost.touch_event = value;
-		spin_unlock_irqrestore(&ktchboost.touch_lock, flags);
+	pr_debug("input cb, type:%d, code:%d, value:%d\n",
+			type, code, value);
 
-		atomic_set(&ktchboost.event, 1);
-		wake_up(&ktchboost.wq);
+	spin_lock_irqsave(&ktchboost.touch_lock, flags);
+	if (!ktch_mgr_enable) {
+		spin_unlock_irqrestore(&ktchboost.touch_lock, flags);
+		return;
 	}
+
+	if (value) {
+		ktchboost.release_pending = 0;
+		ktchboost.touch_event = 1;
+		atomic_set(&ktchboost.event, 1);
+		wake = true;
+	} else if (ktchboost.touch_event) {
+		/* Keep the boost for a short while after the finger is lifted. */
+		ktchboost.release_pending = 1;
+		start_timer = true;
+	}
+	spin_unlock_irqrestore(&ktchboost.touch_lock, flags);
+
+	if (value) {
+		hrtimer_try_to_cancel(&ktchboost.touch_timer);
+	} else if (start_timer) {
+		hrtimer_start(&ktchboost.touch_timer,
+			      ns_to_ktime(TOUCH_TIMEOUT_NSEC),
+			      HRTIMER_MODE_REL);
+	}
+
+	if (wake)
+		wake_up(&ktchboost.wq);
 }
 
 static int dbs_input_connect(struct input_handler *handler,
@@ -356,6 +428,16 @@ int init_ktch(struct proc_dir_entry *parent)
 
 	pr_debug("init_ktch_touch\n");
 
+	spin_lock_init(&ktchboost.touch_lock);
+	init_waitqueue_head(&ktchboost.wq);
+	mutex_init(&ktchboost.apply_lock);
+	hrtimer_init(&ktchboost.touch_timer, CLOCK_MONOTONIC,
+		     HRTIMER_MODE_REL);
+	ktchboost.touch_timer.function = ktch_touch_timeout;
+	ktchboost.touch_event = 0;
+	ktchboost.release_pending = false;
+	atomic_set(&ktchboost.event, 0);
+
 	ktch_mgr_core = ktch_get_target_core();
 	ktch_mgr_freq = ktch_get_target_freq();
 	ktch_mgr_clstr = perfmgr_clusters;
@@ -384,9 +466,6 @@ int init_ktch(struct proc_dir_entry *parent)
 	if (!tbclstr_dir)
 		pr_debug("tbclstr_dir not create\n");
 
-	spin_lock_init(&ktchboost.touch_lock);
-	init_waitqueue_head(&ktchboost.wq);
-	atomic_set(&ktchboost.event, 0);
 	ktchboost.thread = (struct task_struct *)kthread_run(ktchboost_thread,
 			&ktchboost, "touch_boost");
 	if (IS_ERR(ktchboost.thread)) {
@@ -397,6 +476,7 @@ int init_ktch(struct proc_dir_entry *parent)
 
 	handle = input_register_handler(&dbs_input_handler);
 	if (handle) {
+		hrtimer_cancel(&ktchboost.touch_timer);
 		wake_up(&ktchboost.wq);
 		kthread_stop(ktchboost.thread);
 		ktchboost.thread = NULL;
@@ -414,12 +494,16 @@ int ktch_suspend(void)
 
 	spin_lock_irqsave(&ktchboost.touch_lock, flags);
 	ktchboost.touch_event = 0;
+	ktchboost.release_pending = 0;
 	atomic_set(&ktchboost.event, 1);
 	spin_unlock_irqrestore(&ktchboost.touch_lock, flags);
+	hrtimer_try_to_cancel(&ktchboost.touch_timer);
 	wake_up(&ktchboost.wq);
 
+	mutex_lock(&ktchboost.apply_lock);
 	set_freq(0, 0, 0);
 	update_eas_uclamp_min(EAS_UCLAMP_KIR_TOUCH, CGROUP_TA, 0);
+	mutex_unlock(&ktchboost.apply_lock);
 
 	return 0;
 }

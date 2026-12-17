@@ -194,7 +194,7 @@ inline unsigned int cpu_is_fastest(int cpu)
 
 	if (!pod_is_ready()) {
 		printk_deferred("Perf order domain is not ready!\n");
-		return -1;
+		return 0;
 	}
 
 	pos = &perf_order_cpu_domain(cpu)->perf_order_domains;
@@ -209,7 +209,7 @@ inline unsigned int cpu_is_slowest(int cpu)
 
 	if (!pod_is_ready()) {
 		printk_deferred("Perf order domain is not ready!\n");
-		return -1;
+		return 0;
 	}
 
 	pos = &perf_order_cpu_domain(cpu)->perf_order_domains;
@@ -227,6 +227,8 @@ bool is_intra_domain(int prev, int target)
 	}
 
 	perf_domain = per_cpu(perf_order_cpu_domain, prev);
+	if (!perf_domain)
+		return false;
 
 	return cpumask_test_cpu(target, &perf_domain->cpus);
 }
@@ -557,6 +559,8 @@ fastest_domain_idle_prefer_pull(int this_cpu, struct task_struct **p,
 #endif
 
 	perf_domain = per_cpu(perf_order_cpu_domain, this_cpu);
+	if (!perf_domain)
+		return;
 
 	/* 1. select a runnable task
 	 *
@@ -568,7 +572,8 @@ fastest_domain_idle_prefer_pull(int this_cpu, struct task_struct **p,
 	if (cpu_isolated(this_cpu))
 		return;
 	check_min_cap = 1;
-	list_for_each(pos, &perf_domain->perf_order_domains) {
+	for (pos = perf_domain->perf_order_domains.next;
+	     pos != &perf_order_domains; pos = pos->next) {
 		domain = list_entry(pos, struct perf_order_domain,
 				perf_order_domains);
 
@@ -603,9 +608,6 @@ fastest_domain_idle_prefer_pull(int this_cpu, struct task_struct **p,
 				return;
 			}
 		}
-
-		if (list_is_last(pos, &perf_order_domains))
-			break;
 	}
 
 	/* backup candidate:
@@ -665,7 +667,8 @@ fastest_domain_idle_prefer_pull(int this_cpu, struct task_struct **p,
 	 *     order: target->next to slow perf domain
 	 * 3. turning = true, pick a runnable task from slower domain
 	 */
-	list_for_each(pos, &perf_domain->perf_order_domains) {
+	for (pos = perf_domain->perf_order_domains.next;
+	     pos != &perf_order_domains; pos = pos->next) {
 		domain = list_entry(pos, struct perf_order_domain,
 				perf_order_domains);
 
@@ -721,9 +724,6 @@ fastest_domain_idle_prefer_pull(int this_cpu, struct task_struct **p,
 #endif
 
 		}
-
-		if (list_is_last(pos, &perf_order_domains))
-			break;
 	}
 
 	if (backup_task) {
@@ -848,15 +848,14 @@ int is_reserved(int cpu)
 
 bool is_min_capacity_cpu(int cpu)
 {
-	struct root_domain *rd = cpu_rq(smp_processor_id())->rd;
+	struct root_domain *rd = cpu_rq(cpu)->rd;
 
-	if (rd->min_cap_orig_cpu < 0)
+	if (!rd || rd->min_cap_orig_cpu < 0 ||
+	    rd->min_cap_orig_cpu >= nr_cpu_ids)
 		return false;
 
-	if (capacity_orig_of(cpu) == capacity_orig_of(rd->min_cap_orig_cpu))
-		return true;
-
-	return false;
+	return capacity_orig_of(cpu) ==
+		capacity_orig_of(rd->min_cap_orig_cpu);
 }
 
 bool is_max_capacity_cpu(int cpu)
