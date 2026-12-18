@@ -23,7 +23,8 @@
 
 /* Fallback for kernel 4.19 random API */
 #ifndef get_random_u32_below
-#define get_random_u32_below(n) (prandom_u32() % (n))
+#define get_random_u32_below(n) \
+	((u32)((n) <= 1 ? 0 : prandom_u32() % (n)))
 #endif
 
 /* Map the plb_rehash call to ecn_rehash which actually exists in tcp.h */

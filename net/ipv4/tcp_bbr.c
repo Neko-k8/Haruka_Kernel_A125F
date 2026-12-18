@@ -69,7 +69,8 @@
 
 /* Fallback for kernel 4.19 which lacks get_random_u32_below */
 #ifndef get_random_u32_below
-#define get_random_u32_below(n) (prandom_u32() % (n))
+#define get_random_u32_below(n) \
+	((u32)((n) <= 1 ? 0 : prandom_u32() % (n)))
 #endif
 
 #define BBR_VERSION		3

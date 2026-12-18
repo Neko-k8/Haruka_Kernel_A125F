@@ -192,6 +192,7 @@ void tcp_init_congestion_control(struct sock *sk)
     rcu_read_unlock();
 
     tcp_sk(sk)->prior_ssthresh = 0;
+    tcp_sk(sk)->fast_ack_mode = 0;
 
     if (icsk->icsk_ca_ops && icsk->icsk_ca_ops->init)
         icsk->icsk_ca_ops->init(sk);
