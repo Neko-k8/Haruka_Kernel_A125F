@@ -1,4 +1,5 @@
 #!/bin/bash
+set -o pipefail
 export TC_DIR="/run/media/shiroyura/Shiroyura/Kernel_Buld/toolchain/neutron-clang-06092026"
 export PATH="${TC_DIR}/bin:${PATH}"
 
@@ -59,4 +60,23 @@ make -C "$(pwd)" O="$(pwd)/out" oldconfig ${MAKE_FLAGS}
 
 echo "[+] Starting build process with ${JOBS} CPU threads..."
 make -C "$(pwd)" O="$(pwd)/out" -j"${JOBS}" ${MAKE_FLAGS} 2>&1 | tee compile-a125f.log
+build_status=${PIPESTATUS[0]}
+if [ "${build_status}" -ne 0 ]; then
+    echo "[!] Build failed with status ${build_status}"
+    exit "${build_status}"
+fi
+
+AIK_DIR="${AIK_DIR:-$(dirname "$(pwd)")/AIK-Linux}"
+AIK_KERNEL="${AIK_DIR}/split_img/image-new.img-kernel"
+AIK_DTB="${AIK_DIR}/split_img/image-new.img-dtb"
+if [ -f "${AIK_KERNEL}" ] && [ -f "${AIK_DTB}" ]; then
+    cp -f out/arch/arm64/boot/Image.gz "${AIK_KERNEL}"
+    cp -f out/arch/arm64/boot/mt6765-dtb.img "${AIK_DTB}"
+    echo "[+] Synced Image.gz and mt6765-dtb.img to ${AIK_DIR}/split_img"
+else
+    echo "[i] AIK split_img not found at ${AIK_DIR}; artifacts are in out/arch/arm64/boot/"
+fi
+echo "[+] Done: out/arch/arm64/boot/Image-dtb.gz"
+echo "[+]       out/arch/arm64/boot/mt6765-dtb.img (A12 image-new.img-dtb)"
+echo "[+]       out/arch/arm64/boot/Image.gz-dtb (optional: Image.gz + DTB)"
 

@@ -140,7 +140,7 @@ boot		:= arch/arm64/boot
 KBUILD_IMAGE	:= $(boot)/Image.gz
 KBUILD_DTBS	:= dtbs
 
-all:	Image.gz $(KBUILD_DTBS)
+all:	Image.gz $(KBUILD_DTBS) Image-dtb.gz Image.gz-dtb mt6765-dtb.img
 MTK_PLATFORM := $(CONFIG_MTK_PLATFORM:"%"=%)
 MTK_PROJECT := $(CONFIG_ARCH_MTK_PROJECT:"%"=%)
 export MTK_PLATFORM MTK_PROJECT
@@ -151,6 +151,16 @@ Image: vmlinux
 
 Image.%: Image
 	$(Q)$(MAKE) $(build)=$(boot) $(boot)/$@
+
+Image-dtb.gz: Image scripts dtbs
+	$(Q)(cat $(boot)/Image $(boot)/dts/mediatek/mt6765.dtb | gzip -n -f -9 > $(boot)/$@) || (rm -f $(boot)/$@; false)
+
+Image.gz-dtb: Image.gz scripts dtbs
+	$(Q)cat $(boot)/Image.gz $(boot)/dts/mediatek/mt6765.dtb > $(boot)/$@
+
+mt6765-dtb.img: scripts dtbs
+	$(Q)$(PYTHON3) $(srctree)/scripts/mkdtboimg.py create $(boot)/$@ \
+		--page_size=2048 $(boot)/dts/mediatek/mt6765.dtb
 
 zinstall install:
 	$(Q)$(MAKE) $(build)=$(boot) $@
@@ -195,6 +205,9 @@ endif
 define archhelp
   echo  '* Image.gz      - Compressed kernel image (arch/$(ARCH)/boot/Image.gz)'
   echo  '  Image         - Uncompressed kernel image (arch/$(ARCH)/boot/Image)'
+  echo  '  Image-dtb.gz  - Gzipped Image with mt6765 DTB appended'
+  echo  '  Image.gz-dtb  - Image.gz with mt6765 DTB appended'
+  echo  '  mt6765-dtb.img - A12 boot image DTBO table (image-new.img-dtb)'
   echo  '* dtbs          - Build device tree blobs for enabled boards'
   echo  '  dtbs_install  - Install dtbs to $(INSTALL_DTBS_PATH)'
   echo  '  install       - Install uncompressed kernel'

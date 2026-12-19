@@ -509,17 +509,17 @@ firmware_class.path=/vendor/firmware";
 			reg = <0 0x47000000 0 0x400000>;
 		};
 
-#ifdef CONFIG_SEC_DEBUG_AUTO_COMMENT
+#if defined(CONFIG_SEC_DEBUG_AUTO_COMMENT) || defined(CONFIG_SHIGURE_DEBUG)
 		sec-autocomment-reserve-memory@0x47400000 {
 			reg = <0 0x47400000 0 0x10000>;
 		};
 #endif
-#ifdef CONFIG_SEC_DEBUG_EXTRA_INFO
+#if defined(CONFIG_SEC_DEBUG_EXTRA_INFO) || defined(CONFIG_SHIGURE_DEBUG)
 		sec-extrainfo-reserve-memory@0x47410000 {
 			reg = <0 0x47410000 0 0x1F0000>;
 		};
 #endif
-#ifdef CONFIG_SEC_DEBUG_INIT_LOG
+#if defined(CONFIG_SEC_DEBUG_INIT_LOG) || defined(CONFIG_SHIGURE_DEBUG)
 		sec-initlog-reserve-memory@0x47600000 {
 			reg = <0 0x47600000 0 0x200000>;
 		};
@@ -819,6 +819,7 @@ firmware_class.path=/vendor/firmware";
 			      "mediatek,toprgu",
 			      "syscon", "simple-mfd";
 		reg = <0 0x10007000 0 0x1000>;
+		interrupts = <GIC_SPI 139 IRQ_TYPE_NONE>;
 		mediatek,rg_dfd_timeout = <0xa0>;
 		#reset-cells = <1>;
 		reboot-mode {

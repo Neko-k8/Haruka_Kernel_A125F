@@ -17,6 +17,7 @@
 OBJCOPYFLAGS_Image :=-O binary -R .note -R .note.gnu.build-id -R .comment -S
 
 targets := Image Image.bz2 Image.gz Image.lz4 Image.lzma Image.lzo
+targets += Image-dtb.gz Image.gz-dtb mt6765-dtb.img
 
 $(obj)/Image: vmlinux FORCE
 	$(call if_changed,objcopy)
