@@ -66,16 +66,34 @@ if [ "${build_status}" -ne 0 ]; then
     exit "${build_status}"
 fi
 
-AIK_DIR="${AIK_DIR:-$(dirname "$(pwd)")/AIK-Linux}"
-AIK_KERNEL="${AIK_DIR}/split_img/image-new.img-kernel"
-AIK_DTB="${AIK_DIR}/split_img/image-new.img-dtb"
-if [ -f "${AIK_KERNEL}" ] && [ -f "${AIK_DTB}" ]; then
-    cp -f out/arch/arm64/boot/Image.gz "${AIK_KERNEL}"
-    cp -f out/arch/arm64/boot/mt6765-dtb.img "${AIK_DTB}"
-    echo "[+] Synced Image.gz and mt6765-dtb.img to ${AIK_DIR}/split_img"
-else
-    echo "[i] AIK split_img not found at ${AIK_DIR}; artifacts are in out/arch/arm64/boot/"
+AIK_DIR="${AIK_DIR:-$(pwd)/AIK-Linux}"
+AIK_SPLIT_DIR="${AIK_DIR}/split_img"
+AIK_KERNEL="${AIK_SPLIT_DIR}/image-new.img-kernel"
+AIK_DTB="${AIK_SPLIT_DIR}/image-new.img-dtb"
+AIK_IMAGE="${AIK_DIR}/image-new.img"
+
+if [ ! -x "${AIK_DIR}/repackimg.sh" ] || [ ! -d "${AIK_SPLIT_DIR}" ] || \
+   ! ls "${AIK_SPLIT_DIR}"/image-new.img-ramdisk.cpio.* >/dev/null 2>&1; then
+    echo "[!] AIK-Linux not found or incomplete at ${AIK_DIR}"
+    exit 1
 fi
+
+cp -f out/arch/arm64/boot/Image.gz "${AIK_KERNEL}"
+cp -f out/arch/arm64/boot/mt6765-dtb.img "${AIK_DTB}"
+echo "[+] Synced Image.gz and mt6765-dtb.img to ${AIK_SPLIT_DIR}"
+
+echo "[+] Repacking boot image with AIK..."
+if ! "${AIK_DIR}/repackimg.sh" --original; then
+    echo "[!] Failed to repack boot image"
+    exit 1
+fi
+if [ ! -f "${AIK_IMAGE}" ]; then
+    echo "[!] Repacked image not found: ${AIK_IMAGE}"
+    exit 1
+fi
+cp -f "${AIK_IMAGE}" "$(pwd)/out/image-new.img"
+echo "[+] Packed: ${AIK_IMAGE}"
+echo "[+] Synced: $(pwd)/out/image-new.img"
 echo "[+] Done: out/arch/arm64/boot/Image-dtb.gz"
 echo "[+]       out/arch/arm64/boot/mt6765-dtb.img (A12 image-new.img-dtb)"
 echo "[+]       out/arch/arm64/boot/Image.gz-dtb (optional: Image.gz + DTB)"
