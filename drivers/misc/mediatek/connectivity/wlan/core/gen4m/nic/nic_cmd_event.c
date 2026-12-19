@@ -2623,10 +2623,27 @@ uint32_t nicCfgChipCapPhyCap(IN struct ADAPTER *prAdapter,
 	wlanCfgSetUint32(prAdapter, "P2pGoVHT", prAdapter->rWifiVar.ucP2pGoVht);
 	prAdapter->rWifiVar.ucP2pGcVht &= prPhyCap->ucVht;
 	wlanCfgSetUint32(prAdapter, "P2pGcVHT", prAdapter->rWifiVar.ucP2pGcVht);
+
+	/* Keep HW AC capability for VHT IE / PHY type set decisions */
+	if (prPhyCap->ucVht)
+		prAdapter->rWifiVar.ucHwNotSupportAC = FALSE;
+	else
+		prAdapter->rWifiVar.ucHwNotSupportAC = TRUE;
+#if CFG_SUPPORT_VHT_IE_IN_2G
+	/* Do not advertise VHT IE in 2.4G on non-AC hardware */
+	if (!prPhyCap->ucVht) {
+		prAdapter->rWifiVar.ucVhtIeIn2g = FEATURE_DISABLED;
+		wlanCfgSetUint32(prAdapter, "VhtIeIn2G",
+				 prAdapter->rWifiVar.ucVhtIeIn2g);
+	}
+#endif
+
 	prAdapter->fgIsHw5GBandDisabled = !prPhyCap->uc5gBand;
 	prAdapter->rWifiVar.ucNSS = (prPhyCap->ucNss >
 		prAdapter->rWifiVar.ucNSS) ?
 		(prAdapter->rWifiVar.ucNSS):(prPhyCap->ucNss);
+	if (prAdapter->rWifiVar.ucNSS == 0)
+		prAdapter->rWifiVar.ucNSS = 1;
 	wlanCfgSetUint32(prAdapter, "Nss", prAdapter->rWifiVar.ucNSS);
 #if CFG_SUPPORT_DBDC
 	if (!prPhyCap->ucDbdc) {
@@ -2685,6 +2702,13 @@ uint32_t nicCfgChipCapPhyCap(IN struct ADAPTER *prAdapter,
 			prAdapter->rWifiVar.ucStaBandwidth);
 	}
 
+	if (prAdapter->rWifiVar.ucSta2gBandwidth > prPhyCap->ucMaxBandwidth) {
+		prAdapter->rWifiVar.ucSta2gBandwidth =
+			prPhyCap->ucMaxBandwidth;
+		wlanCfgSetUint32(prAdapter, "Sta2gBw",
+			prAdapter->rWifiVar.ucSta2gBandwidth);
+	}
+
 	if (prAdapter->rWifiVar.ucSta5gBandwidth > prPhyCap->ucMaxBandwidth) {
 		prAdapter->rWifiVar.ucSta5gBandwidth = prPhyCap->ucMaxBandwidth;
 		wlanCfgSetUint32(prAdapter, "Sta5gBw",
@@ -2697,6 +2721,13 @@ uint32_t nicCfgChipCapPhyCap(IN struct ADAPTER *prAdapter,
 			prAdapter->rWifiVar.ucApBandwidth);
 	}
 
+	if (prAdapter->rWifiVar.ucAp2gBandwidth > prPhyCap->ucMaxBandwidth) {
+		prAdapter->rWifiVar.ucAp2gBandwidth =
+			prPhyCap->ucMaxBandwidth;
+		wlanCfgSetUint32(prAdapter, "Ap2gBw",
+			prAdapter->rWifiVar.ucAp2gBandwidth);
+	}
+
 	if (prAdapter->rWifiVar.ucAp5gBandwidth > prPhyCap->ucMaxBandwidth) {
 		prAdapter->rWifiVar.ucAp5gBandwidth = prPhyCap->ucMaxBandwidth;
 		wlanCfgSetUint32(prAdapter, "Ap5gBw",
@@ -2707,6 +2738,13 @@ uint32_t nicCfgChipCapPhyCap(IN struct ADAPTER *prAdapter,
 		prAdapter->rWifiVar.ucP2p5gBandwidth = prPhyCap->ucMaxBandwidth;
 		wlanCfgSetUint32(prAdapter, "P2p5gBw",
 			prAdapter->rWifiVar.ucP2p5gBandwidth);
+	}
+
+	if (prAdapter->rWifiVar.ucP2p2gBandwidth > prPhyCap->ucMaxBandwidth) {
+		prAdapter->rWifiVar.ucP2p2gBandwidth =
+			prPhyCap->ucMaxBandwidth;
+		wlanCfgSetUint32(prAdapter, "P2p2gBw",
+			prAdapter->rWifiVar.ucP2p2gBandwidth);
 	}
 
 #if (CFG_SUPPORT_WIFI_6G == 1)
@@ -2789,6 +2827,8 @@ uint32_t nicCfgChipPseRxQuota(IN struct ADAPTER *prAdapter,
 	}
 
 	u4MaxQuotaBytes = prPseCap->u4MaxQuotaBytes - RX_QUOTA_MAGIC_NUM;
+	if (ucMaxBand == 0)
+		ucMaxBand = 1;
 	u4MaxPktSize = u4MaxQuotaBytes/ucMaxBand;
 	if (u4MaxPktSize < 3000) {
 		/* disable AMSDU */

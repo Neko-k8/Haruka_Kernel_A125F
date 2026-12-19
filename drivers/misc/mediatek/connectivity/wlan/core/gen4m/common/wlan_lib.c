@@ -11761,8 +11761,18 @@ wlanGetSupportNss(IN struct ADAPTER *prAdapter,
 		return 1;
 	}
 #endif
+	if (ucBssIndex > prAdapter->ucHwBssIdNum) {
+		DBGLOG(SW4, INFO, "Invalid BssInfo index[%u], skip dump!\n",
+		       ucBssIndex);
+		return ucRetValNss;
+	}
 	prAisFsmInfo = aisGetAisFsmInfo(prAdapter, ucBssIndex);
 	prBssInfo = GET_BSS_INFO_BY_INDEX(prAdapter, ucBssIndex);
+	if (!prBssInfo) {
+		DBGLOG(SW4, INFO, "Invalid BssInfo index[%u], skip dump!\n",
+		       ucBssIndex);
+		return ucRetValNss;
+	}
 	if (IS_BSS_APGO(prBssInfo)) {
 		if (p2pFuncIsAPMode(
 			prAdapter->rWifiVar.prP2PConnSettings
@@ -11810,12 +11820,6 @@ wlanGetSupportNss(IN struct ADAPTER *prAdapter,
 		ucRetValNss = prAdapter->rWifiVar.ucNSS;
 
 #if CFG_SISO_SW_DEVELOP
-	if (ucBssIndex > prAdapter->ucHwBssIdNum) {
-		DBGLOG(SW4, INFO, "Invalid BssInfo index[%u], skip dump!\n",
-		       ucBssIndex);
-		return ucRetValNss;
-	}
-	prBssInfo = GET_BSS_INFO_BY_INDEX(prAdapter, ucBssIndex);
 	/*
 	 * depend 2.4G/5G support SISO/MIMO
 	 * retrun accurate value

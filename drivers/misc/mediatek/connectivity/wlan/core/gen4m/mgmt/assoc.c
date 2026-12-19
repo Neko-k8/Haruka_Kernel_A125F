@@ -801,22 +801,36 @@ uint32_t assocCalculateConnIELen(struct ADAPTER *prAdapter, uint8_t ucBssIdx,
 	struct CONNECTION_SETTINGS *prConnSettings;
 	uint8_t ucBssIndex;
 	const uint8_t *rsnConn;
+	const uint8_t *extCapConn;
+	uint32_t u4IeLen;
 
 	ucBssIndex = prStaRec->ucBssIndex;
 	prConnSettings = aisGetConnSettings(prAdapter, ucBssIndex);
 
 	if (IS_STA_IN_AIS(prStaRec) && prConnSettings->assocIeLen > 0) {
 		prConnSettings = aisGetConnSettings(prAdapter, ucBssIdx);
+		if (!prConnSettings->pucAssocIEs)
+			return 0;
+
+		u4IeLen = prConnSettings->assocIeLen;
+
 		rsnConn = kalFindIeMatchMask(ELEM_ID_RSN,
 				       prConnSettings->pucAssocIEs,
 				       prConnSettings->assocIeLen,
 				       NULL, 0, 0, NULL);
 		/* cut out RSN IE */
 		if (rsnConn)
-			return prConnSettings->assocIeLen -
-				ELEM_HDR_LEN - RSN_IE(rsnConn)->ucLength;
-		else
-			return prConnSettings->assocIeLen;
+			u4IeLen -= IE_SIZE(rsnConn);
+
+		extCapConn = kalFindIeMatchMask(ELEM_ID_EXTENDED_CAP,
+				       prConnSettings->pucAssocIEs,
+				       prConnSettings->assocIeLen,
+				       NULL, 0, 0, NULL);
+		/* cut out ExtCap IE */
+		if (extCapConn)
+			u4IeLen -= IE_SIZE(extCapConn);
+
+		return u4IeLen;
 	}
 
 	return 0;
@@ -846,6 +860,9 @@ void assocGenerateConnIE(struct ADAPTER *prAdapter,
 	prConnSettings = aisGetConnSettings(prAdapter, ucBssIndex);
 
 	if (IS_STA_IN_AIS(prStaRec) && prConnSettings->assocIeLen > 0) {
+		if (!prConnSettings->pucAssocIEs)
+			return;
+
 		kalMemCopy(cp, prConnSettings->pucAssocIEs,
 				   prConnSettings->assocIeLen);
 		cp += prConnSettings->assocIeLen;
@@ -1723,7 +1740,10 @@ uint32_t assocProcessRxAssocReqFrame(IN struct ADAPTER *prAdapter,
 			prStaRec->ucPhyTypeSet |= PHY_TYPE_BIT_HT;
 			break;
 		case ELEM_ID_VHT_CAP:
-			prStaRec->ucPhyTypeSet |= PHY_TYPE_BIT_VHT;
+			if ((prAdapter->rWifiVar.ucAvailablePhyTypeSet &
+			     PHY_TYPE_SET_802_11AC) &&
+			    !prAdapter->rWifiVar.ucHwNotSupportAC)
+				prStaRec->ucPhyTypeSet |= PHY_TYPE_BIT_VHT;
 			break;
 		case ELEM_ID_RSN:
 #if CFG_ENABLE_WIFI_DIRECT && CFG_ENABLE_HOTSPOT_PRIVACY_CHECK

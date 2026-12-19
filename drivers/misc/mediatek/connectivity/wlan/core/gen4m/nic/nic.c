@@ -3037,6 +3037,19 @@ void nicSetAvailablePhyTypeSet(IN struct ADAPTER *prAdapter)
 		aucPhyCfg2PhyTypeSet[
 		prAdapter->rWifiVar.eDesiredPhyConfig];
 
+#if CFG_SUPPORT_802_11AC
+	/* Do not advertise 802.11AC when HW/FW reports no VHT support or
+	 * all VHT feature options are disabled.
+	 */
+	if (prAdapter->rWifiVar.ucHwNotSupportAC ||
+	    (IS_FEATURE_DISABLED(prAdapter->rWifiVar.ucStaVht) &&
+	     IS_FEATURE_DISABLED(prAdapter->rWifiVar.ucApVht) &&
+	     IS_FEATURE_DISABLED(prAdapter->rWifiVar.ucP2pGoVht) &&
+	     IS_FEATURE_DISABLED(prAdapter->rWifiVar.ucP2pGcVht)))
+		prAdapter->rWifiVar.ucAvailablePhyTypeSet &=
+			~PHY_TYPE_SET_802_11AC;
+#endif
+
 	if (prAdapter->rWifiVar.ucAvailablePhyTypeSet &
 	    PHY_TYPE_BIT_ERP)
 		prAdapter->rWifiVar.eNonHTBasicPhyType2G4 =

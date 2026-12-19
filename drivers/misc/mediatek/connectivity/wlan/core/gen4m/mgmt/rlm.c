@@ -1147,6 +1147,7 @@ void rlmReqGenerateVhtCapIE(struct ADAPTER *prAdapter,
 #if CFG_SUPPORT_VHT_IE_IN_2G
 	struct BSS_DESC *prBssDesc = NULL;
 	u_int8_t fgIsVHTPresent = FALSE;
+	u_int8_t ucVhtOption = FEATURE_ENABLED;
 #endif
 
 	ASSERT(prAdapter);
@@ -1180,12 +1181,23 @@ void rlmReqGenerateVhtCapIE(struct ADAPTER *prAdapter,
 		return;
 	}
 
+#if CFG_SUPPORT_VHT_IE_IN_2G
+	if (prStaRec->eStaType == STA_TYPE_LEGACY_AP)
+		ucVhtOption = prAdapter->rWifiVar.ucStaVht;
+	else if (prStaRec->eStaType == STA_TYPE_P2P_GO)
+		ucVhtOption = prAdapter->rWifiVar.ucP2pGcVht;
+#endif
+
 	if ((prAdapter->rWifiVar.ucAvailablePhyTypeSet & PHY_TYPE_SET_802_11AC)
 		&& (prStaRec->ucPhyTypeSet & PHY_TYPE_SET_802_11AC))
 		rlmFillVhtCapIE(prAdapter, prBssInfo, prMsduInfo);
 #if CFG_SUPPORT_VHT_IE_IN_2G
 	else if ((prBssInfo->eBand == BAND_2G4) &&
 			(prStaRec->ucPhyTypeSet & PHY_TYPE_SET_802_11N) &&
+			(prAdapter->rWifiVar.ucAvailablePhyTypeSet &
+			 PHY_TYPE_SET_802_11AC) &&
+			!prAdapter->rWifiVar.ucHwNotSupportAC &&
+			!IS_FEATURE_DISABLED(ucVhtOption) &&
 			((prAdapter->rWifiVar.ucVhtIeIn2g
 				==  FEATURE_FORCE_ENABLED) ||
 			((prAdapter->rWifiVar.ucVhtIeIn2g
@@ -1241,7 +1253,10 @@ void rlmRspGenerateVhtCapIE(struct ADAPTER *prAdapter,
 		ucPhyTypeSet = prBssInfo->ucPhyTypeSet;
 	}
 
-	if (RLM_NET_IS_11AC(prBssInfo) &&
+	if ((prAdapter->rWifiVar.ucAvailablePhyTypeSet &
+	     PHY_TYPE_SET_802_11AC) &&
+	    !prAdapter->rWifiVar.ucHwNotSupportAC &&
+	    RLM_NET_IS_11AC(prBssInfo) &&
 	    (ucPhyTypeSet & PHY_TYPE_SET_802_11AC))
 		rlmFillVhtCapIE(prAdapter, prBssInfo, prMsduInfo);
 }
@@ -1288,7 +1303,10 @@ void rlmRspGenerateVhtOpIE(struct ADAPTER *prAdapter,
 		ucPhyTypeSet = prBssInfo->ucPhyTypeSet;
 	}
 
-	if (RLM_NET_IS_11AC(prBssInfo) &&
+	if ((prAdapter->rWifiVar.ucAvailablePhyTypeSet &
+	     PHY_TYPE_SET_802_11AC) &&
+	    !prAdapter->rWifiVar.ucHwNotSupportAC &&
+	    RLM_NET_IS_11AC(prBssInfo) &&
 	    (ucPhyTypeSet & PHY_TYPE_SET_802_11AC))
 		rlmFillVhtOpIE(prAdapter, prBssInfo, prMsduInfo);
 }
@@ -1473,6 +1491,11 @@ static void rlmFillVhtCapIE(struct ADAPTER *prAdapter,
 	ASSERT(prAdapter);
 	ASSERT(prBssInfo);
 	ASSERT(prMsduInfo);
+
+	if (!(prAdapter->rWifiVar.ucAvailablePhyTypeSet &
+	      PHY_TYPE_SET_802_11AC) ||
+	    prAdapter->rWifiVar.ucHwNotSupportAC)
+		return;
 
 	prVhtCap = (struct IE_VHT_CAP *)(((uint8_t *)prMsduInfo->prPacket) +
 					 prMsduInfo->u2FrameLength);
@@ -1735,8 +1758,11 @@ void rlmGenerateVhtTPEIE(
 		ucPhyTypeSet = prBssInfo->ucPhyTypeSet;
 	}
 
-	if (RLM_NET_IS_11AC(prBssInfo) &&
-		(ucPhyTypeSet & PHY_TYPE_SET_802_11AC)) {
+	if ((prAdapter->rWifiVar.ucAvailablePhyTypeSet &
+	     PHY_TYPE_SET_802_11AC) &&
+	    !prAdapter->rWifiVar.ucHwNotSupportAC &&
+	    RLM_NET_IS_11AC(prBssInfo) &&
+	    (ucPhyTypeSet & PHY_TYPE_SET_802_11AC)) {
 		struct IE_VHT_TPE *prVhtTpe;
 		uint8_t ucChannelWidth;
 		uint8_t ucPower;

@@ -1235,6 +1235,9 @@ wlanoidSetConnect(IN struct ADAPTER *prAdapter,
 	ASSERT(prAdapter);
 	ASSERT(pu4SetInfoLen);
 
+	if (!pvSetBuffer)
+		return WLAN_STATUS_INVALID_DATA;
+
 	/* MSDN:
 	 * Powering on the radio if the radio is powered off through a setting
 	 * of OID_802_11_DISASSOCIATE
@@ -1435,24 +1438,27 @@ wlanoidSetConnect(IN struct ADAPTER *prAdapter,
 	if (prConnSettings->assocIeLen > 0) {
 		kalMemFree(prConnSettings->pucAssocIEs, VIR_MEM_TYPE,
 			prConnSettings->assocIeLen);
+		prConnSettings->pucAssocIEs = NULL;
 		prConnSettings->assocIeLen = 0;
 	}
 
-	if (pParamConn->u4IesLen > 0) {
+	if (pParamConn->u4IesLen > 0 && pParamConn->pucIEs) {
 		prConnSettings->assocIeLen = pParamConn->u4IesLen;
 		prConnSettings->pucAssocIEs =
 			kalMemAlloc(prConnSettings->assocIeLen, VIR_MEM_TYPE);
 		/* skip memory leak checking */
-		kmemleak_ignore(prConnSettings->pucAssocIEs);
-
 		if (prConnSettings->pucAssocIEs) {
+			kmemleak_ignore(prConnSettings->pucAssocIEs);
 			kalMemCopy(prConnSettings->pucAssocIEs,
 				pParamConn->pucIEs, prConnSettings->assocIeLen);
 		} else {
 			DBGLOG(INIT, INFO,
 				"allocate memory for prConnSettings->pucAssocIEs failed!\n");
-				prConnSettings->assocIeLen = 0;
+			prConnSettings->assocIeLen = 0;
 		}
+	} else if (pParamConn->u4IesLen > 0) {
+		DBGLOG(INIT, WARN, "IEs len is %u but IEs pointer is NULL!\n",
+		       pParamConn->u4IesLen);
 	}
 
 	if (fgEqualSsid || fgEqualBssid)
@@ -1503,6 +1509,12 @@ wlanoidUpdateConnect(IN struct ADAPTER *prAdapter,
 	uint8_t ucBssIndex = 0;
 	struct PARAM_CONNECT *pParamConn;
 
+	if (!prAdapter || !pvSetBuffer)
+		return WLAN_STATUS_INVALID_DATA;
+
+	if (u4SetBufferLen != sizeof(struct PARAM_CONNECT))
+		return WLAN_STATUS_INVALID_LENGTH;
+
 	ucBssIndex = GET_IOCTL_BSSIDX(prAdapter);
 	prConnSettings = aisGetConnSettings(prAdapter, ucBssIndex);
 	pParamConn = (struct PARAM_CONNECT *) pvSetBuffer;
@@ -1513,26 +1525,31 @@ wlanoidUpdateConnect(IN struct ADAPTER *prAdapter,
 		if (prConnSettings->assocIeLen > 0) {
 			kalMemFree(prConnSettings->pucAssocIEs, VIR_MEM_TYPE,
 				prConnSettings->assocIeLen);
+			prConnSettings->pucAssocIEs = NULL;
 			prConnSettings->assocIeLen = 0;
 		}
 
-		if (pParamConn->u4IesLen > 0) {
+		if (pParamConn->u4IesLen > 0 && pParamConn->pucIEs) {
 			prConnSettings->assocIeLen = pParamConn->u4IesLen;
 			prConnSettings->pucAssocIEs =
 				kalMemAlloc(prConnSettings->assocIeLen,
 					    VIR_MEM_TYPE);
 			/* skip memory leak checking */
-			kmemleak_ignore(prConnSettings->pucAssocIEs);
-
 			if (prConnSettings->pucAssocIEs) {
+				kmemleak_ignore(
+					prConnSettings->pucAssocIEs);
 				kalMemCopy(prConnSettings->pucAssocIEs,
 					    pParamConn->pucIEs,
 					    prConnSettings->assocIeLen);
 			} else {
 				DBGLOG(INIT, INFO,
 					"allocate mem for prConnSettings->pucAssocIEs failed\n");
-					prConnSettings->assocIeLen = 0;
+				prConnSettings->assocIeLen = 0;
 			}
+		} else if (pParamConn->u4IesLen > 0) {
+			DBGLOG(INIT, WARN,
+			       "IEs len is %u but IEs pointer is NULL!\n",
+			       pParamConn->u4IesLen);
 		}
 		break;
 	default:
