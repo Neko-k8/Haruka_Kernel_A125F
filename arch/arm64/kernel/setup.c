@@ -42,6 +42,7 @@
 #include <linux/psci.h>
 #include <linux/sched/task.h>
 #include <linux/mm.h>
+#include <linux/shigure_debug.h>
 
 #include <asm/acpi.h>
 #include <asm/fixmap.h>
@@ -305,11 +306,13 @@ void __init setup_arch(char **cmdline_p)
 	init_mm.brk	   = (unsigned long) _end;
 
 	*cmdline_p = boot_command_line;
+	shigure_trace("setup_arch: begin");
 
 	early_fixmap_init();
 	early_ioremap_init();
 
 	setup_machine_fdt(__fdt_pointer);
+	shigure_trace("setup_arch: machine FDT parsed");
 
 	/*
 	 * Initialise the static keys early as they may be enabled by the
@@ -336,6 +339,7 @@ void __init setup_arch(char **cmdline_p)
 	arm64_memblock_init();
 
 	paging_init();
+	shigure_trace("setup_arch: paging_init done");
 
 	acpi_table_upgrade();
 
@@ -345,11 +349,13 @@ void __init setup_arch(char **cmdline_p)
 	if (acpi_disabled)
 		unflatten_device_tree();
 
+	shigure_trace("setup_arch: device tree unflattened");
 	bootmem_init();
 
 	kasan_init();
 
 	request_standard_resources();
+	shigure_trace("setup_arch: bootmem/resources done");
 
 	early_ioremap_reset();
 
@@ -361,6 +367,7 @@ void __init setup_arch(char **cmdline_p)
 	cpu_read_bootcpu_ops();
 	smp_init_cpus();
 	smp_build_mpidr_hash();
+	shigure_trace("setup_arch: done");
 
 	/* Init percpu seeds for random tags after cpus are set up. */
 	kasan_init_tags();

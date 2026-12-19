@@ -37,6 +37,7 @@
 #include <linux/start_kernel.h>
 #include <linux/security.h>
 #include <linux/sec_ext.h>
+#include <linux/shigure_debug.h>
 #include <linux/smp.h>
 #include <linux/profile.h>
 #include <linux/kfence.h>
@@ -408,6 +409,7 @@ static noinline void __ref rest_init(void)
 	struct task_struct *tsk;
 	int pid;
 
+	shigure_trace("rest_init: begin");
 	rcu_scheduler_starting();
 	/*
 	 * We need to spawn init first so that it obtains pid 1, however
@@ -415,6 +417,7 @@ static noinline void __ref rest_init(void)
 	 * we schedule it before we create kthreadd, will OOPS.
 	 */
 	pid = kernel_thread(kernel_init, NULL, CLONE_FS);
+	shigure_trace("rest_init: spawned kernel_init (pid %d)", pid);
 	/*
 	 * Pin init on the boot CPU. Task migration is not properly working
 	 * until sched_init_smp() has been run. It will set the allowed
@@ -427,6 +430,7 @@ static noinline void __ref rest_init(void)
 
 	numa_default_policy();
 	pid = kernel_thread(kthreadd, NULL, CLONE_FS | CLONE_FILES);
+	shigure_trace("rest_init: spawned kthreadd (pid %d)", pid);
 	rcu_read_lock();
 	kthreadd_task = find_task_by_pid_ns(pid, &init_pid_ns);
 	rcu_read_unlock();
@@ -441,6 +445,7 @@ static noinline void __ref rest_init(void)
 	system_state = SYSTEM_SCHEDULING;
 
 	complete(&kthreadd_done);
+	shigure_trace("rest_init: handing boot CPU to idle");
 
 	/*
 	 * The boot idle thread must execute schedule()
@@ -571,6 +576,7 @@ asmlinkage __visible void __init start_kernel(void)
 	char *command_line;
 	char *after_dashes;
 
+	shigure_trace("start_kernel: begin");
 	set_memsize_kernel_type(MEMSIZE_KERNEL_OTHERS);
 	set_task_stack_end_magic(&init_task);
 	smp_setup_processor_id();
@@ -589,6 +595,7 @@ asmlinkage __visible void __init start_kernel(void)
 	page_address_init();
 	pr_notice("%s", linux_banner);
 	setup_arch(&command_line);
+	shigure_trace("start_kernel: setup_arch done");
 	mm_init_cpumask(&init_mm);
 	setup_command_line(command_line);
 	setup_nr_cpu_ids();
@@ -619,10 +626,12 @@ asmlinkage __visible void __init start_kernel(void)
 	 * kmem_cache_init()
 	 */
 	setup_log_buf(0);
+	shigure_trace("start_kernel: log buffer ready");
 	vfs_caches_init_early();
 	sort_main_extable();
 	trap_init();
 	mm_init();
+	shigure_trace("start_kernel: mm_init done");
 
 	#if defined(CONFIG_SEC_BOOTSTAT)
 		sec_boot_stat_get_start_kernel();
@@ -639,6 +648,7 @@ asmlinkage __visible void __init start_kernel(void)
 	 * time - but meanwhile we still have a functioning scheduler.
 	 */
 	sched_init();
+	shigure_trace("start_kernel: sched_init done");
 	/*
 	 * Disable preemption - early bootup scheduling is extremely
 	 * fragile until we cpu_idle() for the first time.
@@ -663,6 +673,7 @@ asmlinkage __visible void __init start_kernel(void)
 	workqueue_init_early();
 
 	rcu_init();
+	shigure_trace("start_kernel: rcu_init done");
 
 	/* Trace events are available after this */
 	trace_init();
@@ -681,6 +692,7 @@ asmlinkage __visible void __init start_kernel(void)
 	softirq_init();
 	timekeeping_init();
 	time_init();
+	shigure_trace("start_kernel: time_init done");
 
 	/* This must be after timekeeping is initialized */
 	random_init();
@@ -705,6 +717,7 @@ asmlinkage __visible void __init start_kernel(void)
 	 * this. But we do want output early, in case something goes wrong.
 	 */
 	console_init();
+	shigure_trace("start_kernel: console_init done");
 	if (panic_later)
 		panic("Too many boot %s vars at `%s'", panic_later,
 		      panic_param);
@@ -775,6 +788,7 @@ asmlinkage __visible void __init start_kernel(void)
 	}
 
 	/* Do the rest non-__init'ed, we're now alive */
+	shigure_trace("start_kernel: entering rest_init");
 	rest_init();
 
 	prevent_tail_call_optimization();
@@ -926,6 +940,8 @@ int __init_or_module do_one_initcall(initcall_t fn)
 	if (initcall_blacklisted(fn))
 		return -EPERM;
 
+	shigure_trace("initcall %pF: begin", fn);
+
 #ifdef CONFIG_MTK_RAM_CONSOLE
 	aee_rr_rec_last_init_func((unsigned long)fn);
 #endif
@@ -933,6 +949,7 @@ int __init_or_module do_one_initcall(initcall_t fn)
 	do_trace_initcall_start(fn);
 	BOOTPROF_TIME_LOG_START(ts);
 	ret = fn();
+	shigure_trace("initcall %pF: ret=%d", fn, ret);
 	BOOTPROF_TIME_LOG_END(ts);
 	bootprof_initcall(fn, ts);
 	do_trace_initcall_finish(fn, ret);
@@ -1000,9 +1017,13 @@ static void __init do_initcall_level(int level)
 		   level, level,
 		   NULL, &repair_env_string);
 
+	shigure_trace("initcall level %d (%s): begin",
+		      level, initcall_level_names[level]);
 	trace_initcall_level(initcall_level_names[level]);
 	for (fn = initcall_levels[level]; fn < initcall_levels[level+1]; fn++)
 		do_one_initcall(initcall_from_entry(fn));
+	shigure_trace("initcall level %d (%s): done",
+		      level, initcall_level_names[level]);
 
 #if defined(CONFIG_SEC_BOOTSTAT)
   	sec_boot_stat_add_initcall(initcall_level_names[level]);
@@ -1026,6 +1047,7 @@ static void __init do_initcalls(void)
  */
 static void __init do_basic_setup(void)
 {
+	shigure_trace("do_basic_setup: begin");
 	cpuset_init_smp();
 	shmem_init();
 	driver_init();
@@ -1033,15 +1055,18 @@ static void __init do_basic_setup(void)
 	do_ctors();
 	usermodehelper_enable();
 	do_initcalls();
+	shigure_trace("do_basic_setup: done");
 }
 
 static void __init do_pre_smp_initcalls(void)
 {
 	initcall_entry_t *fn;
 
+	shigure_trace("do_pre_smp_initcalls: begin");
 	trace_initcall_level("early");
 	for (fn = __initcall_start; fn < __initcall0_start; fn++)
 		do_one_initcall(initcall_from_entry(fn));
+	shigure_trace("do_pre_smp_initcalls: done");
 }
 
 /*
@@ -1057,11 +1082,16 @@ void __init load_default_modules(void)
 
 static int run_init_process(const char *init_filename)
 {
+	int ret;
+
 	argv_init[0] = init_filename;
 	pr_info("Run %s as init process\n", init_filename);
-	return do_execve(getname_kernel(init_filename),
+	shigure_trace("run_init_process: exec %s", init_filename);
+	ret = do_execve(getname_kernel(init_filename),
 		(const char __user *const __user *)argv_init,
 		(const char __user *const __user *)envp_init);
+	shigure_trace("run_init_process: %s returned %d", init_filename, ret);
+	return ret;
 }
 
 static int try_to_run_init_process(const char *init_filename)
@@ -1074,6 +1104,7 @@ static int try_to_run_init_process(const char *init_filename)
 		pr_err("Starting init: %s exists but couldn't execute it (error %d)\n",
 		       init_filename, ret);
 	}
+	shigure_trace("try_to_run_init_process: %s ret=%d", init_filename, ret);
 
 	return ret;
 }
@@ -1128,12 +1159,14 @@ static int __ref kernel_init(void *unused)
 #endif /* CONFIG_SEC_GPIO_DVS  */
 
 	kernel_init_freeable();
+	shigure_trace("kernel_init: kernel_init_freeable done");
 	/* need to finish all async __init code before freeing the memory */
 	async_synchronize_full();
 	ftrace_free_init_mem();
 	jump_label_invalidate_initmem();
 	free_initmem();
 	mark_readonly();
+	shigure_trace("kernel_init: init memory freed, rodata marked read-only");
 
 	/*
 	 * Kernel mappings are now finalized - update the userspace page-table
@@ -1147,6 +1180,7 @@ static int __ref kernel_init(void *unused)
 	rcu_end_inkernel_boot();
 
 	bootprof_log_boot("Kernel_init_done");
+	shigure_trace("kernel_init: entering userspace init");
 
 	if (ramdisk_execute_command) {
 		ret = run_init_process(ramdisk_execute_command);
@@ -1181,6 +1215,7 @@ static int __ref kernel_init(void *unused)
 
 static noinline void __init kernel_init_freeable(void)
 {
+	shigure_trace("kernel_init_freeable: begin");
 	/*
 	 * Wait until kthreadd is all set-up.
 	 */
@@ -1207,12 +1242,14 @@ static noinline void __init kernel_init_freeable(void)
 
 	smp_init();
 	sched_init_smp();
+	shigure_trace("kernel_init_freeable: smp_init/sched_init_smp done");
 
 	page_alloc_init_late();
 	/* Initialize page ext after all struct pages are initialized. */
 	page_ext_init();
 
 	do_basic_setup();
+	shigure_trace("kernel_init_freeable: do_basic_setup done");
 
 	/* Open the /dev/console on the rootfs, this should never fail */
 	if (ksys_open((const char __user *) "/dev/console", O_RDWR, 0) < 0)
@@ -1231,7 +1268,11 @@ static noinline void __init kernel_init_freeable(void)
 	if (ksys_access((const char __user *)
 			ramdisk_execute_command, 0) != 0) {
 		ramdisk_execute_command = NULL;
+		shigure_trace("kernel_init_freeable: no ramdisk init, mounting root");
 		prepare_namespace();
+	} else {
+		shigure_trace("kernel_init_freeable: using ramdisk init %s",
+			      ramdisk_execute_command);
 	}
 
 	/*
@@ -1245,4 +1286,5 @@ static noinline void __init kernel_init_freeable(void)
 
 	integrity_load_keys();
 	load_default_modules();
+	shigure_trace("kernel_init_freeable: done");
 }

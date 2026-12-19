@@ -8,6 +8,7 @@ config MTK_DRAM_LOG_STORE
 
 config MTK_DRAM_LOG_STORE_ADDR
 	hex "DRAM log store address(use SRAM)"
+	default 0x0010E700 if SHIGURE_DEBUG
 	default 0
 	depends on MTK_DRAM_LOG_STORE
 	help
@@ -18,6 +19,7 @@ config MTK_DRAM_LOG_STORE_ADDR
 
 config MTK_DRAM_LOG_STORE_SIZE
 	hex "DRAM log store size(use SRAM)"
+	default 0x100 if SHIGURE_DEBUG
 	default 0
 	depends on MTK_DRAM_LOG_STORE
 	help

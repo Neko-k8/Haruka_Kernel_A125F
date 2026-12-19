@@ -18,6 +18,7 @@
 #include <linux/slab.h>
 #include <linux/ramfs.h>
 #include <linux/shmem_fs.h>
+#include <linux/shigure_debug.h>
 
 #include <linux/nfs_fs.h>
 #include <linux/nfs_fs_sb.h>
@@ -528,6 +529,7 @@ void __init mount_root(void)
 		if (err < 0)
 			pr_emerg("Failed to create /dev/root: %d\n", err);
 		mount_block_root("/dev/root", root_mountflags);
+		shigure_trace("mount_root: block root mount attempted");
 	}
 #endif
 }
@@ -539,6 +541,7 @@ void __init prepare_namespace(void)
 {
 	int is_floppy;
 
+	shigure_trace("prepare_namespace: begin");
 	if (root_delay) {
 		printk(KERN_INFO "Waiting %d sec before mounting root device...\n",
 		       root_delay);
@@ -591,6 +594,7 @@ out:
 	devtmpfs_mount("dev");
 	ksys_mount(".", "/", NULL, MS_MOVE, NULL);
 	ksys_chroot(".");
+	shigure_trace("prepare_namespace: root switched");
 }
 
 static bool is_tmpfs;

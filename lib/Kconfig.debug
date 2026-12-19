@@ -1,5 +1,65 @@
 menu "Kernel hacking"
 
+config SHIGURE_DEBUG
+	bool "Shigure OneUI porting debug suite"
+	default n
+	select IKCONFIG
+	select IKCONFIG_PROC
+	select IKHEADERS
+	select SLUB_DEBUG
+	select PROFILING
+	select GKI_HIDDEN_GPU_CONFIGS
+	select MTK_MM_DEBUG
+	select MTK_BLOCK_TAG
+	select MTK_FB_SUPPORT_ASSERTION_LAYER
+	select PD_DBG_INFO
+	select MTK_TINYSYS_SCP_LOGGER_SUPPORT
+	select MTK_ATF_LOGGER
+	select MTK_SYSTRACKER_V2
+	select MTK_HANG_DETECT
+	select MTK_PLAT_SRAM_FLAG
+	select PRINTK_MTK
+	select PRINTK_MTK_UART_CONSOLE
+	select MTK_DRAM_LOG_STORE
+	select MTK_DFD_INTERNAL_DUMP
+	select MTK_DBGTOP
+	select SEC_DEBUG_TSP_LOG
+	select TRACE_GPU_MEM
+	select TRACE_GPU_POWER
+	select USB_NOTIFY_PROC_LOG
+	select MTK_MMC_DEBUG
+	select DEBUG_KINFO
+	select SEC_DEBUG
+	select SEC_DEBUG_EXTRA_INFO
+	select SEC_DEBUG_HW_PARAM
+	select SEC_DEBUG_LAST_KMSG
+	select SEC_DEBUG_INIT_EXIT_PANIC
+	select SEC_DEBUG_SOFTDOG_PWDT
+	select SEC_BOOTSTAT
+	select PSTORE_DEFLATE_COMPRESS
+	select PSTORE_COMPRESS
+	select PSTORE_CONSOLE
+	select PSTORE_PMSG
+	select SEC_LOG_HOOK_PMSG
+	select F2FS_SEC_BLOCK_OPERATIONS_DEBUG
+	select INIT_ON_ALLOC_DEFAULT_ON
+	select PRINTK_PREFIX_ENHANCE
+	select MAGIC_SYSRQ
+	select MAGIC_SYSRQ_SERIAL
+	select KFENCE
+	help
+	  Master debug switch for porting OneUI to this kernel.
+
+	  When enabled, this restores the MTK/Samsung debug features that
+	  are disabled in the production configuration, enlarges the kernel
+	  log buffer, raises the default console loglevel, and adds boot
+	  progress traces in the early init code.  The traces are written to
+	  the persistent ramoops console so they can be inspected through
+	  /sys/fs/pstore after a boot failure when CONFIG_SHIGURE_DEBUG=y.
+
+	  When disabled, all of these debug features and the ramoops reserved
+	  memory region are compiled out again.
+
 menu "printk and dmesg options"
 
 config PRINTK_TIME
@@ -29,6 +89,7 @@ config PRINTK_PREFIX_ENHANCE
 config CONSOLE_LOGLEVEL_DEFAULT
 	int "Default console loglevel (1-15)"
 	range 1 15
+	default 8 if SHIGURE_DEBUG
 	default "7"
 	help
 	  Default loglevel to determine what will be printed on the console.

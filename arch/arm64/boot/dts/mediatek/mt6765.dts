@@ -526,6 +526,16 @@ firmware_class.path=/vendor/firmware";
 #endif
 #endif
 
+#ifdef CONFIG_SHIGURE_DEBUG
+		ramoops: ramoops@47800000 {
+			compatible = "ramoops";
+			reg = <0 0x47800000 0 0x800000>;
+			record-size = <0x40000>;
+			console-size = <0x200000>;
+			pmsg-size = <0x100000>;
+		};
+#endif
+
 		reserve-memory-sspm_share {
 			compatible = "mediatek,reserve-memory-sspm_share";
 			no-map;
