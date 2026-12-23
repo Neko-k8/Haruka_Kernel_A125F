@@ -137,3 +137,7 @@ all.config
 
 # Build directory
 /out
+/AIK-Linux
+compile-a125f.log
+genheaders
+
