@@ -73,6 +73,9 @@ choice
 	config DEFAULT_ZEN
 		bool "ZEN" if IOSCHED_ZEN=y
 
+	config DEFAULT_SSG
+		bool "SSG" if MQ_IOSCHED_SSG=y
+
 	config DEFAULT_NOOP
 		bool "No-op"
 
@@ -85,6 +88,7 @@ config DEFAULT_IOSCHED
 	default "maple" if DEFAULT_MAPLE
 	default "noop" if DEFAULT_NOOP
 	default "zen" if DEFAULT_ZEN
+	default "ssg" if DEFAULT_SSG
 
 config MQ_IOSCHED_DEADLINE
 	tristate "MQ deadline I/O scheduler"

@@ -968,9 +968,9 @@ out:
 }
 
 /*
- * For blk-mq devices, we default to using mq-deadline, if available, for single
- * queue devices.  If deadline isn't available OR we have multiple queues,
- * default to "none".
+ * For blk-mq devices, we default to the configured I/O scheduler for single
+ * queue devices, falling back to mq-deadline if it is not available.  If no
+ * scheduler is available OR we have multiple queues, default to "none".
  */
 int elevator_init_mq(struct request_queue *q)
 {
@@ -985,7 +985,9 @@ int elevator_init_mq(struct request_queue *q)
 	if (unlikely(q->elevator))
 		goto out;
 
-	e = elevator_get(q, "mq-deadline", false);
+	e = elevator_get(q, CONFIG_DEFAULT_IOSCHED, false);
+	if (!e)
+		e = elevator_get(q, "mq-deadline", false);
 	if (!e)
 		goto out;
 
