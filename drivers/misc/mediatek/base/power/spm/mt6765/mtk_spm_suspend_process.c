@@ -23,39 +23,6 @@
 #include <mtk_power_gs_api.h>
 #include <mtk_sspm.h>
 
-#define WORLD_CLK_CNTCV_L        (0x10017008)
-#define WORLD_CLK_CNTCV_H        (0x1001700C)
-
-void spm_dump_world_clk_cntcv(void)
-{
-	u32 wlk_cntcv_l;
-	u32 wlk_cntcv_h;
-
-	/* SYS_TIMER counter value low and high */
-	wlk_cntcv_l = _golden_read_reg(WORLD_CLK_CNTCV_L);
-	wlk_cntcv_h = _golden_read_reg(WORLD_CLK_CNTCV_H);
-
-	printk_deferred("[name:spm&][SPM] wlk_cntcv_l = 0x%x, wlk_cntcv_h = 0x%x\n",
-		wlk_cntcv_l, wlk_cntcv_h);
-}
-
-void spm_set_sysclk_settle(void)
-{
-	u32 settle;
-
-	/* SYSCLK settle = MD SYSCLK settle but set it again for MD PDN */
-	settle = spm_read(SPM_CLK_SETTLE);
-
-	/* md_settle is keyword for suspend status */
-	aee_sram_printk("md_settle = %u, settle = %u\n",
-		SPM_SYSCLK_SETTLE, settle);
-	printk_deferred("[name:spm&][SPM] md_settle = %u, settle = %u\n",
-		SPM_SYSCLK_SETTLE, settle);
-}
-
-#if !defined(CONFIG_FPGA_EARLY_PORTING)
-static int mt_power_gs_dump_suspend_count = 2;
-#endif
 void spm_suspend_pre_process(struct pwr_ctrl *pwrctrl)
 {
 #ifdef CONFIG_MTK_TINYSYS_SSPM_SUPPORT
@@ -84,7 +51,7 @@ void spm_suspend_pre_process(struct pwr_ctrl *pwrctrl)
 #endif
 
 #if !defined(CONFIG_FPGA_EARLY_PORTING)
-	if (slp_dump_golden_setting || --mt_power_gs_dump_suspend_count >= 0)
+	if (slp_dump_golden_setting)
 		mt_power_gs_dump_suspend(slp_dump_golden_setting_type);
 #endif
 }

@@ -11,6 +11,7 @@
 #include <linux/timekeeping.h>
 #include <linux/tick.h>
 #include <mtk_idle.h>
+#include "../spm/common/mtk_idle_internal.h"
 
 #include <mtk_mcdi.h>
 #include <mtk_mcdi_governor.h>
@@ -481,6 +482,27 @@ int any_core_deepidle_sodi_check(int cpu)
 	mtk_idle_state = mtk_idle_select(cpu);
 
 	state = mcdi_get_mcdi_idle_state(mtk_idle_state);
+
+	if (state == MCDI_STATE_SODI3) {
+		unsigned int cpu_mask =
+			mcdi_gov_data.avail_cpu_mask & ~(1 << cpu);
+		int latency_req = pm_qos_request(PM_QOS_CPU_DMA_LATENCY);
+
+		if (get_mcdi_status(cpu)->predict_us <
+				GET_STATE_RES(cpu, MCDI_STATE_SODI3) ||
+			mcdi_state_tbl_get(cpu)->
+				states[MCDI_STATE_SODI3].exit_latency >=
+				latency_req ||
+			!remain_sleep_residency_allowable(
+				cpu_mask, MCDI_STATE_SODI3)) {
+			if (dpidle_can_enter(NR_REASONS))
+				state = MCDI_STATE_DPIDLE;
+			else if (sodi_can_enter(NR_REASONS))
+				state = MCDI_STATE_SODI;
+			else
+				state = MCDI_STATE_CPU_OFF;
+		}
+	}
 
 	if (!is_anycore_dpidle_sodi_state(state)) {
 		release_last_core_prot();

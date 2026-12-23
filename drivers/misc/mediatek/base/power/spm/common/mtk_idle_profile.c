@@ -28,20 +28,8 @@
 	} while (0)
 
 
-/* [ByChip] Internal weak function: implemented in mtk_idle_cond_check.c */
-int __attribute__((weak)) mtk_idle_cond_append_info(
-	bool short_log, int idle_type, char *logptr, unsigned int logsize);
-
 /* idle ratio */
 static bool idle_ratio_en;
-static unsigned long long idle_ratio_profile_start_time;
-static unsigned long long idle_ratio_profile_duration;
-
-/* idle block information */
-static unsigned long long idle_block_log_prev_time;
-static unsigned int idle_block_log_time_criteria = 5000;    /* 5 sec */
-static unsigned long long idle_cnt_dump_prev_time;
-static unsigned int idle_cnt_dump_criteria = 5000;          /* 5 sec */
 
 /*External weak functions: implemented in mtk_cpufreq_api.c*/
 unsigned int __attribute__((weak))
@@ -49,27 +37,6 @@ unsigned int __attribute__((weak))
 {
 	return 0;
 }
-
-#define IDLE_LOG_BUF_LEN 4096
-struct mtk_idle_buf {
-	char buf[IDLE_LOG_BUF_LEN];
-	char *p_idx;
-};
-
-static struct mtk_idle_buf idle_log;
-static struct mtk_idle_buf idle_state_log;
-
-#define reset_idle_buf(idle) \
-	do { (idle).p_idx = (idle).buf; (idle).buf[0] = '\0'; } while (0)
-#define get_idle_buf(idle)   ((idle).buf)
-#define idle_buf_append(idle, fmt, args...) \
-	((idle).p_idx += scnprintf(\
-			(idle).p_idx\
-			, IDLE_LOG_BUF_LEN - strlen((idle).buf), fmt, ##args))
-
-#define reset_log()              reset_idle_buf(idle_log)
-#define get_log()                get_idle_buf(idle_log)
-#define append_log(fmt, args...) idle_buf_append(idle_log, fmt, ##args)
 
 struct mtk_idle_block {
 	u64 prev_time;
@@ -82,6 +49,7 @@ struct mtk_idle_block {
 };
 
 #define IDLE_RATIO_WINDOW_MS 1000        /* 1000 ms */
+#ifdef CONFIG_HPS
 /* xxidle recent idle ratio */
 static struct mtk_idle_recent_ratio recent_ratio = {
 	.value = 0,
@@ -92,6 +60,11 @@ static struct mtk_idle_recent_ratio recent_ratio = {
 	.start_ts = 0,
 	.end_ts = 0,
 };
+#endif
+
+#ifdef CONFIG_HPS
+static DEFINE_SPINLOCK(recent_idle_ratio_spin_lock);
+#endif
 
 struct mtk_idle_ratio {
 	char *name;
@@ -123,8 +96,6 @@ static struct mtk_idle_prof idle_prof[NR_IDLE_TYPES] = {
 	[IDLE_TYPE_RG]  = DEFINE_ATTR("RG", "rgidle", ~0)
 };
 
-static DEFINE_SPINLOCK(recent_idle_ratio_spin_lock);
-
 unsigned long long idle_get_current_time_ms(void)
 {
 	u64 idle_current_time = sched_clock();
@@ -137,18 +108,20 @@ unsigned long long idle_get_current_time_ms(void)
 
 void mtk_idle_ratio_calc_start(int type, int cpu)
 {
-	unsigned long flags;
-
 	if (idle_ratio_en && type >= 0 && type < NR_IDLE_TYPES)
 		idle_prof[type].ratio.start = idle_get_current_time_ms();
 
+#ifdef CONFIG_HPS
 	if (type < IDLE_TYPE_RG) {
+		unsigned long flags;
+
 		spin_lock_irqsave(&recent_idle_ratio_spin_lock, flags);
 
 		recent_ratio.start_ts = idle_get_current_time_ms();
 
 		spin_unlock_irqrestore(&recent_idle_ratio_spin_lock, flags);
 	}
+#endif
 
 	#if SPM_MET_TAGGING
 	if (type < IDLE_TYPE_RG)
@@ -164,6 +137,7 @@ void mtk_idle_ratio_calc_stop(int type, int cpu)
 			idle_get_current_time_ms() - idle_prof[type].ratio.start
 		);
 
+#ifdef CONFIG_HPS
 	if (type < IDLE_TYPE_RG) {
 		struct mtk_idle_recent_ratio *ratio = NULL;
 		unsigned long flags;
@@ -242,6 +216,7 @@ void mtk_idle_ratio_calc_stop(int type, int cpu)
 		ratio->last_end_ts = ratio->end_ts;
 		spin_unlock_irqrestore(&recent_idle_ratio_spin_lock, flags);
 	}
+#endif
 
 	#if SPM_MET_TAGGING
 	if (type < IDLE_TYPE_RG) {
@@ -274,121 +249,13 @@ void mtk_idle_enable_ratio_calc(void)
 	if (idle_ratio_en == false) {
 		for (idx = 0; idx < NR_IDLE_TYPES; idx++)
 			idle_prof[idx].ratio.value = 0;
-		idle_ratio_profile_start_time = idle_get_current_time_ms();
 		idle_ratio_en = true;
 	}
 }
 
-static void mtk_idle_dump_cnt(int type)
-{
-	static struct mtk_idle_buf buf;
-	struct mtk_idle_block *p_idle;
-	bool enter_idle = false;
-	unsigned long idle_cnt;
-	int i;
-	unsigned long total_cnt = 0;
-
-	if (unlikely(type < 0 || type >= NR_IDLE_TYPES))
-		return;
-
-	p_idle = &idle_prof[type].block;
-
-	if (unlikely(p_idle->init == false)) {
-		append_log("Not initialized --- ");
-		return;
-	}
-
-	reset_idle_buf(buf);
-
-	append_log("%s: ", idle_prof[type].ratio.name);
-
-	for (i = 0; i < nr_cpu_ids; i++) {
-		idle_cnt = p_idle->cnt[i] - p_idle->last_cnt[i];
-		if (idle_cnt != 0) {
-			idle_buf_append(buf, "[%d] = %lu, ", i, idle_cnt);
-			enter_idle = true;
-		}
-		total_cnt += idle_cnt;
-		p_idle->last_cnt[i] = p_idle->cnt[i];
-	}
-
-	if (enter_idle && total_cnt > 0)
-		idle_buf_append(buf, "Total = %lu, ", total_cnt);
-
-	if (enter_idle)
-		append_log("%s --- ", get_idle_buf(buf));
-	else
-		append_log("No enter --- ");
-}
-
-static DEFINE_SPINLOCK(idle_dump_cnt_spin_lock);
-
-void mtk_idle_dump_cnt_in_interval(void)
-{
-	int i = 0;
-	unsigned long long idle_cnt_dump_curr_time = 0;
-	unsigned long flags;
-	bool dump_log = false;
-
-	idle_cnt_dump_curr_time = idle_get_current_time_ms();
-
-	if (idle_cnt_dump_prev_time == 0)
-		idle_cnt_dump_prev_time = idle_cnt_dump_curr_time;
-
-	spin_lock_irqsave(&idle_dump_cnt_spin_lock, flags);
-
-	if (((idle_cnt_dump_curr_time - idle_cnt_dump_prev_time) >
-		idle_cnt_dump_criteria)) {
-		dump_log = true;
-		idle_cnt_dump_prev_time = idle_cnt_dump_curr_time;
-	}
-
-	spin_unlock_irqrestore(&idle_dump_cnt_spin_lock, flags);
-
-	if (!dump_log)
-		return;
-
-	/* dump idle count */
-	reset_log();
-
-	mtk_idle_dump_cnt(IDLE_TYPE_DP);
-	mtk_idle_dump_cnt(IDLE_TYPE_SO3);
-	mtk_idle_dump_cnt(IDLE_TYPE_SO);
-
-	/* dump log */
-	printk_deferred("[name:spm&]Power/swap %s\n", get_log());
-
-	/* dump idle ratio */
-	if (idle_ratio_en) {
-		idle_ratio_profile_duration =
-			 idle_get_current_time_ms()
-			 - idle_ratio_profile_start_time;
-
-		reset_log();
-		append_log("--- CPU idle: %llu, ", idle_ratio_profile_duration);
-		for (i = 0; i < NR_IDLE_TYPES; i++) {
-			if (idle_prof[i].ratio.start == 0)
-				continue;
-			append_log("%s = %llu, "
-				, idle_prof[i].ratio.name
-				, idle_prof[i].ratio.value);
-			idle_prof[i].ratio.value = 0;
-		}
-		append_log("--- (ms)\n");
-		printk_deferred("[name:spm&]Power/swap %s\n", get_log());
-		idle_ratio_profile_start_time = idle_get_current_time_ms();
-	}
-}
-
-static DEFINE_SPINLOCK(idle_blocking_spin_lock);
-
 bool mtk_idle_select_state(int type, int reason)
 {
 	struct mtk_idle_block *p_idle;
-	u64 curr_time;
-	int i;
-	unsigned long flags;
-	bool dump_block_info;
 
 	if (unlikely(type < 0 || type >= NR_IDLE_TYPES))
 		return false;
@@ -398,71 +265,9 @@ bool mtk_idle_select_state(int type, int reason)
 	if (unlikely(p_idle->init == false))
 		return reason == NR_REASONS;
 
-	curr_time = idle_get_current_time_ms();
-
-	if (reason >= NR_REASONS) {
-		p_idle->prev_time = curr_time;
+	if (reason >= NR_REASONS)
 		return true;
-	}
 
-	if (p_idle->prev_time == 0)
-		p_idle->prev_time = curr_time;
-
-	spin_lock_irqsave(&idle_blocking_spin_lock, flags);
-
-	dump_block_info	=
-		((curr_time - p_idle->prev_time) > p_idle->time_critera) &&
-		((curr_time - idle_block_log_prev_time) >
-		idle_block_log_time_criteria);
-
-	if (dump_block_info) {
-		p_idle->prev_time = curr_time;
-		idle_block_log_prev_time = curr_time;
-	}
-
-	spin_unlock_irqrestore(&idle_blocking_spin_lock, flags);
-
-	if (dump_block_info) {
-		/* xxidle, rgidle count */
-		reset_idle_buf(idle_state_log);
-		idle_buf_append(idle_state_log
-			, "CNT(%s): ", p_idle->name);
-
-		for (i = 0; i < nr_cpu_ids; i++)
-			idle_buf_append(idle_state_log
-				, "[%d] = (%lu), "
-				, i, p_idle->cnt[i]);
-
-		printk_deferred("[name:spm&]Power/swap %s\n"
-				, get_idle_buf(idle_state_log));
-
-		/* block category */
-		reset_idle_buf(idle_state_log);
-		idle_buf_append(idle_state_log, "%s_block_cnt: ", p_idle->name);
-		for (i = 0; i < NR_REASONS; i++)
-			if (p_idle->block_cnt[i] > 0)
-				idle_buf_append(idle_state_log
-						, "[%s] = %lu, "
-						, mtk_idle_block_reason_name(i)
-						, p_idle->block_cnt[i]);
-		printk_deferred("[name:spm&]Power/swap %s\n"
-				, get_idle_buf(idle_state_log));
-
-		/* block mask */
-		reset_idle_buf(idle_state_log);
-		idle_buf_append(idle_state_log
-				, "%s_block_mask: ", p_idle->name);
-		idle_state_log.p_idx += mtk_idle_cond_append_info(true, type,
-			idle_state_log.p_idx,
-			IDLE_LOG_BUF_LEN - strlen(idle_state_log.buf));
-		printk_deferred("[name:spm&]Power/swap %s\n"
-				, get_idle_buf(idle_state_log));
-
-		memset(p_idle->block_cnt, 0,
-			NR_REASONS * sizeof(p_idle->block_cnt[0]));
-
-		spm_resource_req_block_dump();
-	}
 	p_idle->block_cnt[reason]++;
 	return false;
 }
@@ -495,6 +300,7 @@ void mtk_idle_block_setting(
 void mtk_idle_recent_ratio_get(
 	int *window_length_ms, struct mtk_idle_recent_ratio *ratio)
 {
+#ifdef CONFIG_HPS
 	unsigned long flags;
 
 	spin_lock_irqsave(&recent_idle_ratio_spin_lock, flags);
@@ -511,6 +317,20 @@ void mtk_idle_recent_ratio_get(
 	}
 
 	spin_unlock_irqrestore(&recent_idle_ratio_spin_lock, flags);
+#else
+	if (window_length_ms != NULL)
+		*window_length_ms = IDLE_RATIO_WINDOW_MS;
+
+	if (ratio != NULL) {
+		ratio->value       = 0;
+		ratio->value_dp    = 0;
+		ratio->value_so3   = 0;
+		ratio->value_so    = 0;
+		ratio->last_end_ts = 0;
+		ratio->start_ts    = 0;
+		ratio->end_ts      = 0;
+	}
+#endif
 }
 
 

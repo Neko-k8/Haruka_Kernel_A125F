@@ -47,29 +47,21 @@
 static int spm_dormant_sta;
 int spm_ap_mdsrc_req_cnt;
 
-struct wake_status suspend_info[20];
-u32 log_wakesta_cnt;
-u32 log_wakesta_index;
-u8 spm_snapshot_golden_setting;
-
 struct wake_status spm_wakesta; /* record last wakesta */
 unsigned int spm_sleep_count;
 
 int __attribute__ ((weak)) mtk_enter_idle_state(int idx)
 {
-	printk_deferred("[name:spm&]NO %s !!!\n", __func__);
 	return -1;
 }
 
 int __attribute__ ((weak)) vcorefs_get_curr_ddr(void)
 {
-	printk_deferred("[name:spm&]NO %s !!!\n", __func__);
 	return -1;
 }
 
 int  __attribute__ ((weak)) vcorefs_get_curr_vcore(void)
 {
-	printk_deferred("[name:spm&]NO %s !!!\n", __func__);
 	return -1;
 }
 
@@ -139,47 +131,6 @@ static void get_spm_wakesrc_irq(void)
 }
 #endif
 
-#ifdef CONFIG_PM
-static int spm_suspend_pm_event(struct notifier_block *notifier,
-			unsigned long pm_event, void *unused)
-{
-	struct timespec ts;
-	struct rtc_time tm;
-
-	getnstimeofday(&ts);
-	rtc_time_to_tm(ts.tv_sec, &tm);
-
-	switch (pm_event) {
-	case PM_HIBERNATION_PREPARE:
-		return NOTIFY_DONE;
-	case PM_RESTORE_PREPARE:
-		return NOTIFY_DONE;
-	case PM_POST_HIBERNATION:
-		return NOTIFY_DONE;
-	case PM_SUSPEND_PREPARE:
-		printk_deferred(
-		"[name:spm&][SPM] PM: suspend entry %d-%02d-%02d %02d:%02d:%02d.%09lu UTC\n",
-			tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
-			tm.tm_hour, tm.tm_min, tm.tm_sec, ts.tv_nsec);
-
-		return NOTIFY_DONE;
-	case PM_POST_SUSPEND:
-		printk_deferred(
-		"[name:spm&][SPM] PM: suspend exit %d-%02d-%02d %02d:%02d:%02d.%09lu UTC\n",
-			tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
-			tm.tm_hour, tm.tm_min, tm.tm_sec, ts.tv_nsec);
-
-		return NOTIFY_DONE;
-	}
-	return NOTIFY_OK;
-}
-
-static struct notifier_block spm_suspend_pm_notifier_func = {
-	.notifier_call = spm_suspend_pm_event,
-	.priority = 0,
-};
-#endif
-
 static inline void spm_suspend_footprint(enum spm_suspend_step step)
 {
 #ifdef CONFIG_MTK_RAM_CONSOLE
@@ -192,7 +143,7 @@ static struct pwr_ctrl suspend_ctrl;
 
 struct spm_lp_scen __spm_suspend = {
 	.pwrctrl = &suspend_ctrl,
-	.wakestatus = &suspend_info[0],
+	.wakestatus = &spm_wakesta,
 };
 
 static void spm_trigger_wfi_for_sleep(struct pwr_ctrl *pwrctrl)
@@ -233,8 +184,6 @@ static void spm_suspend_pcm_setup_before_wfi(u32 cpu,
 
 	spm_suspend_pre_process(pwrctrl);
 
-	spm_dump_world_clk_cntcv();
-	spm_set_sysclk_settle();
 	__spm_sync_pcm_flags(pwrctrl);
 	pwrctrl->timer_val = __spm_get_pcm_timer_val(pwrctrl);
 
@@ -264,34 +213,6 @@ static unsigned int spm_output_wake_reason(struct wake_status *wakesta)
 		spm_sleep_count++;
 
 	wr = __spm_output_wake_reason(wakesta, true, "suspend");
-
-	memcpy(&suspend_info[log_wakesta_cnt], wakesta,
-		sizeof(struct wake_status));
-	suspend_info[log_wakesta_cnt].log_index = log_wakesta_index;
-
-	if (log_wakesta_cnt >= 10) {
-		log_wakesta_cnt = 0;
-		spm_snapshot_golden_setting = 0;
-	} else {
-		log_wakesta_cnt++;
-		log_wakesta_index++;
-	}
-
-	if (log_wakesta_index >= 0xFFFFFFF0)
-		log_wakesta_index = 0;
-
-	aee_sram_printk("sleep_count = %d\n", spm_sleep_count);
-	printk_deferred("[name:spm&][SPM] sleep_count = %d\n", spm_sleep_count);
-	if (spm_ap_mdsrc_req_cnt != 0) {
-		aee_sram_printk("warning: spm_ap_mdsrc_req_cnt = %d, ",
-			spm_ap_mdsrc_req_cnt);
-		printk_deferred("[name:spm&][SPM ]warning: spm_ap_mdsrc_req_cnt = %d, ",
-			spm_ap_mdsrc_req_cnt);
-		aee_sram_printk("r7[ap_mdsrc_req] = 0x%x\n",
-			spm_read(SPM_POWER_ON_VAL1) & (1 << 17));
-		printk_deferred("r7[ap_mdsrc_req] = 0x%x\n",
-			spm_read(SPM_POWER_ON_VAL1) & (1 << 17));
-	}
 
 
 #ifdef CONFIG_MTK_CCCI_DEVICES
@@ -402,7 +323,6 @@ bool spm_suspend_condition_check(void)
 /* extern int get_dlpt_imix_spm(void); */
 int __attribute__((weak)) get_dlpt_imix_spm(void)
 {
-	printk_deferred("[name:spm&]NO %s !!!\n", __func__);
 	return 0;
 }
 #endif
@@ -456,21 +376,13 @@ unsigned int spm_go_to_sleep(void)
 	if (!wd_ret) {
 		wd_api->wd_spmwdt_mode_config(WD_REQ_EN, WD_REQ_RST_MODE);
 		wd_api->wd_suspend_notify();
-	} else
-		printk_deferred("[name:spm&]FAILED TO GET WD API\n");
+	}
 #endif
 	lockdep_off();
 	spin_lock_irqsave(&__spm_lock, flags);
 	lockdep_on();
 
 	mtk_spm_irq_backup();
-
-	aee_sram_printk("sec = %u, wakesrc = 0x%x (%u)(%u)\n",
-		  sec, pwrctrl->wake_src, is_cpu_pdn(pwrctrl->pcm_flags),
-		  is_infra_pdn(pwrctrl->pcm_flags));
-	printk_deferred("[name:spm&][SPM] sec = %u, wakesrc = 0x%x (%u)(%u)\n",
-		  sec, pwrctrl->wake_src, is_cpu_pdn(pwrctrl->pcm_flags),
-		  is_infra_pdn(pwrctrl->pcm_flags));
 
 	spm_suspend_pcm_setup_before_wfi(cpu, pwrctrl);
 
@@ -479,7 +391,6 @@ unsigned int spm_go_to_sleep(void)
 #if !defined(CONFIG_FPGA_EARLY_PORTING) && !defined(SECURE_SERIAL_8250)
 	if (mtk8250_request_to_sleep()) {
 		last_wr = WR_UART_BUSY;
-		printk_deferred("[name:spm&]Fail to request uart sleep\n");
 		goto RESTORE_IRQ;
 	}
 #endif
@@ -514,12 +425,6 @@ RESTORE_IRQ:
 	if (!wd_ret) {
 		if (!pwrctrl->wdt_disable)
 			wd_api->wd_resume_notify();
-		else {
-			aee_sram_printk("pwrctrl->wdt_disable %d\n",
-				pwrctrl->wdt_disable);
-			printk_deferred("[name:spm&][SPM] pwrctrl->wdt_disable %d\n",
-				pwrctrl->wdt_disable);
-		}
 		wd_api->wd_spmwdt_mode_config(WD_REQ_DIS, WD_REQ_RST_MODE);
 	}
 #endif
@@ -532,32 +437,17 @@ RESTORE_IRQ:
 #endif
 	spm_suspend_footprint(0);
 
-	if (pwrctrl->wakelock_timer_val) {
-		aee_sram_printk("#@# %s(%d) calling spm_pm_stay_awake()\n",
-			__func__, __LINE__);
-		printk_deferred("[name:spm&][SPM ]#@# %s(%d) calling spm_pm_stay_awake()\n",
-			__func__, __LINE__);
+	if (pwrctrl->wakelock_timer_val)
 		spm_pm_stay_awake(pwrctrl->wakelock_timer_val);
-	}
 
 	return last_wr;
 }
 
 int __init spm_logger_init(void)
 {
-	int ret;
-
 #if defined(CONFIG_MTK_GIC_V3_EXT)
 	get_spm_wakesrc_irq();
 #endif
-
-#ifdef CONFIG_PM
-	ret = register_pm_notifier(&spm_suspend_pm_notifier_func);
-	if (ret) {
-		pr_debug("[name:spm&][SPM] Failed to register PM notifier.\n");
-		return ret;
-	}
-#endif /* CONFIG_PM */
 
 	return 0;
 }

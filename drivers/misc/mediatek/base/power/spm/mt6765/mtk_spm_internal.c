@@ -158,134 +158,74 @@ void __spm_get_wakeup_status(struct wake_status *wakesta)
 	wakesta->isr = spm_read(SPM_IRQ_STA);
 }
 
+#ifdef CONFIG_SEC_PM
+static void spm_log_wakeup_reason(const struct wake_status *wakesta)
+{
+	char buf[LOG_BUF_SIZE];
+	int i;
+
+	buf[0] = '\0';
+
+	if (wakesta->r12 & WAKE_SRC_R12_PCM_TIMER) {
+		if (wakesta->wake_misc & WAKE_MISC_PCM_TIMER)
+			strncat(buf, " PCM_TIMER",
+				LOG_BUF_SIZE - strlen(buf) - 1);
+		if (wakesta->wake_misc & WAKE_MISC_TWAM)
+			strncat(buf, " TWAM",
+				LOG_BUF_SIZE - strlen(buf) - 1);
+		if (wakesta->wake_misc & WAKE_MISC_CPU_WAKE)
+			strncat(buf, " CPU",
+				LOG_BUF_SIZE - strlen(buf) - 1);
+	}
+	for (i = 1; i < 32; i++) {
+		if ((wakesta->r12 & (1U << i)) &&
+			((strlen(buf) + strlen(wakesrc_str[i])) < LOG_BUF_SIZE))
+			strncat(buf, wakesrc_str[i],
+				LOG_BUF_SIZE - strlen(buf) - 1);
+	}
+	log_wakeup_reason_spm(mtk_spm_get_irq_0(), buf, 0);
+}
+#endif /* CONFIG_SEC_PM */
+
 unsigned int __spm_output_wake_reason(
 	const struct wake_status *wakesta, bool suspend, const char *scenario)
 {
-	#define LOG_BUF_OUT_SZ	768
 	int i;
-	char buf[LOG_BUF_SIZE] = { 0 };
-	char log_buf[LOG_BUF_OUT_SZ] = { 0 };
-	char *local_ptr;
-	int log_size = 0;
 	unsigned int wr = WR_UNKNOWN;
-	unsigned int spm_26M_off_pct = 0;
+
+	(void)suspend;
 
 	if (wakesta->assert_pc != 0) {
-		/* add size check for vcoredvfs */
-		aee_sram_printk("PCM ASSERT AT 0x%x (%s), r13 = 0x%x, ",
-			  wakesta->assert_pc, scenario, wakesta->r13);
-
-		log_size += scnprintf(log_buf + log_size,
-			LOG_BUF_OUT_SZ - log_size,
-			"[name:spm&][SPM] PCM ASSERT AT 0x%x (%s), r13 = 0x%x, ",
-			wakesta->assert_pc, scenario, wakesta->r13);
-
-		aee_sram_printk(" debug_flag = 0x%x 0x%x\n",
-			wakesta->debug_flag, wakesta->debug_flag1);
-
-		log_size += scnprintf(log_buf + log_size,
-			LOG_BUF_OUT_SZ - log_size,
-			" debug_flag = 0x%x 0x%x\n",
-			wakesta->debug_flag, wakesta->debug_flag1);
-
-		printk_deferred("[name:spm&]%s", log_buf);
 #ifdef CONFIG_SEC_PM
 		if (!strcmp(scenario, "suspend"))
-			log_wakeup_reason_spm(mtk_spm_get_irq_0(), NULL, wakesta->assert_pc);
+			log_wakeup_reason_spm(mtk_spm_get_irq_0(), NULL,
+				wakesta->assert_pc);
+#else
+		(void)scenario;
 #endif /* CONFIG_SEC_PM  */
 		return WR_PCM_ASSERT;
 	}
 
 	if (wakesta->r12 & WAKE_SRC_R12_PCM_TIMER) {
-		if (wakesta->wake_misc & WAKE_MISC_PCM_TIMER) {
-			local_ptr = " PCM_TIMER";
-			if ((strlen(buf) + strlen(local_ptr)) < LOG_BUF_SIZE)
-				strncat(buf, local_ptr, strlen(local_ptr));
+		if (wakesta->wake_misc & WAKE_MISC_PCM_TIMER)
 			wr = WR_PCM_TIMER;
-		}
-		if (wakesta->wake_misc & WAKE_MISC_TWAM) {
-			local_ptr = " TWAM";
-			if ((strlen(buf) + strlen(local_ptr)) < LOG_BUF_SIZE)
-				strncat(buf, local_ptr, strlen(local_ptr));
+		if (wakesta->wake_misc & WAKE_MISC_TWAM)
 			wr = WR_WAKE_SRC;
-		}
-		if (wakesta->wake_misc & WAKE_MISC_CPU_WAKE) {
-			local_ptr = " CPU";
-			if ((strlen(buf) + strlen(local_ptr)) < LOG_BUF_SIZE)
-				strncat(buf, local_ptr, strlen(local_ptr));
+		if (wakesta->wake_misc & WAKE_MISC_CPU_WAKE)
 			wr = WR_WAKE_SRC;
-		}
 	}
 	for (i = 1; i < 32; i++) {
-		if (wakesta->r12 & (1U << i)) {
-			if ((strlen(buf) + strlen(wakesrc_str[i])) <
-				LOG_BUF_SIZE)
-				strncat(buf, wakesrc_str[i],
-					strlen(wakesrc_str[i]));
-
+		if (wakesta->r12 & (1U << i))
 			wr = WR_WAKE_SRC;
-		}
 	}
-	WARN_ON(strlen(buf) >= LOG_BUF_SIZE);
 
-	log_size += scnprintf(log_buf + log_size, LOG_BUF_OUT_SZ - log_size,
-		"%s wake up by %s, timer_out = %u, r13 = 0x%x, debug_flag = 0x%x 0x%x, ",
-		scenario, buf, wakesta->timer_out, wakesta->r13,
-		wakesta->debug_flag, wakesta->debug_flag1);
-
-	log_size += scnprintf(log_buf + log_size, LOG_BUF_OUT_SZ - log_size,
-		  "r12 = 0x%x, r12_ext = 0x%x, raw_sta = 0x%x, idle_sta = 0x%x, ",
-		  wakesta->r12, wakesta->r12_ext, wakesta->raw_sta,
-			wakesta->idle_sta);
-
-	log_size += scnprintf(log_buf + log_size, LOG_BUF_OUT_SZ - log_size,
-		  " req_sta =  0x%x, event_reg = 0x%x, isr = 0x%x, ",
-		  wakesta->req_sta, wakesta->event_reg, wakesta->isr);
-
-	if (!strcmp(scenario, "suspend")) {
-		/* calculate 26M off percentage in suspend period */
-		if (wakesta->timer_out != 0) {
-			spm_26M_off_pct = 100 * spm_read(SPM_PASR_DPD_0)
-						/ wakesta->timer_out;
-		}
-
-		log_size += scnprintf(log_buf + log_size,
-			LOG_BUF_OUT_SZ - log_size,
-			"raw_ext_sta = 0x%x, wake_misc = 0x%x, pcm_flag = 0x%x 0x%x, req = 0x%x, ",
-			wakesta->raw_ext_sta,
-			wakesta->wake_misc,
-			spm_read(SPM_SW_FLAG),
-			spm_read(SPM_SW_RSV_2),
-			spm_read(SPM_SRC_REQ));
-
-		log_size += scnprintf(log_buf + log_size,
-			LOG_BUF_OUT_SZ - log_size,
-			"wlk_cntcv_l = 0x%x, wlk_cntcv_h = 0x%x, 26M_off_pct = %d\n",
-			_golden_read_reg(WORLD_CLK_CNTCV_L),
-			_golden_read_reg(WORLD_CLK_CNTCV_H),
-			spm_26M_off_pct);
-
+	/* wake reason logging only needed for suspend, not idle/sleep_dpidle */
 #ifdef CONFIG_SEC_PM
-		log_wakeup_reason_spm(mtk_spm_get_irq_0(), buf, 0);
+	if (!strcmp(scenario, "suspend"))
+		spm_log_wakeup_reason(wakesta);
+#else
+	(void)scenario;
 #endif /* CONFIG_SEC_PM  */
-	} else
-		log_size += scnprintf(log_buf + log_size,
-			LOG_BUF_OUT_SZ - log_size,
-			"raw_ext_sta = 0x%x, wake_misc = 0x%x, pcm_flag = 0x%x 0x%x, req = 0x%x\n",
-			wakesta->raw_ext_sta,
-			wakesta->wake_misc,
-			spm_read(SPM_SW_FLAG),
-			spm_read(SPM_SW_RSV_2),
-			spm_read(SPM_SRC_REQ));
-
-	WARN_ON(log_size >= LOG_BUF_OUT_SZ);
-
-	if (!suspend)
-		printk_deferred("[name:spm&][SPM] %s", log_buf);
-	else {
-		aee_sram_printk("%s", log_buf);
-		printk_deferred("[name:spm&][SPM] %s", log_buf);
-	}
 
 	return wr;
 }

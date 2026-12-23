@@ -56,10 +56,6 @@ static int slp_suspend_ops_valid(suspend_state_t state)
 
 static int slp_suspend_ops_begin(suspend_state_t state)
 {
-	/* legacy log */
-	printk_deferred("[name:spm&][SLP] @@@@@@@@@@@@\tChip_pm_begin(%u)(%u)\t@@@@@@@@@@@@@\n",
-			spm_get_is_cpu_pdn(), spm_get_is_infra_pdn());
-
 	slp_wake_reason = WR_NONE;
 
 	return 0;
@@ -67,11 +63,6 @@ static int slp_suspend_ops_begin(suspend_state_t state)
 
 static int slp_suspend_ops_prepare(void)
 {
-#ifdef CONFIG_SEC_PM
-	regulator_debug_print_enabled();
-	sec_clock_debug_print_enabled();
-#endif /* CONFIG_SEC_PM  */
-
 	return 0;
 }
 
@@ -79,7 +70,6 @@ static int slp_suspend_ops_prepare(void)
 || defined(CONFIG_SND_SOC_MTK_SMART_PHONE)
 bool __attribute__ ((weak)) ConditionEnterSuspend(void)
 {
-	printk_deferred("[name:spm&]NO %s !!!\n", __func__);
 	return true;
 }
 #endif /* MTK_SUSPEND_AUDIO_SUPPORT */
@@ -87,25 +77,21 @@ bool __attribute__ ((weak)) ConditionEnterSuspend(void)
 #ifdef CONFIG_MTK_SYSTRACKER
 void __attribute__ ((weak)) systracker_enable(void)
 {
-	printk_deferred("[name:spm&]NO %s !!!\n", __func__);
 }
 #endif /* CONFIG_MTK_SYSTRACKER */
 
 #ifdef CONFIG_MTK_BUS_TRACER
 void __attribute__ ((weak)) bus_tracer_enable(void)
 {
-	printk_deferred("[name:spm&]NO %s !!!\n", __func__);
 }
 #endif /* CONFIG_MTK_BUS_TRACER */
 
 void __attribute__((weak)) subsys_if_on(void)
 {
-	printk_deferred("[name:spm&]NO %s !!!\n", __func__);
 }
 
 void __attribute__((weak)) pll_if_on(void)
 {
-	printk_deferred("[name:spm&]NO %s !!!\n", __func__);
 }
 
 void __attribute__((weak))
@@ -128,7 +114,6 @@ spm_set_sleep_wakesrc(u32 wakesrc, bool enable, bool replace)
 
 bool __attribute__((weak)) spm_is_enable_sleep(void)
 {
-	pr_info("NO %s !!!\n", __func__);
 	return false;
 }
 
@@ -146,14 +131,12 @@ spm_go_to_sleep(void)
 bool __attribute__((weak))
 spm_get_is_cpu_pdn(void)
 {
-	printk_deferred("[name:spm&]NO %s !!!\n", __func__);
 	return false;
 }
 
 bool __attribute__((weak))
 spm_get_is_infra_pdn(void)
 {
-	printk_deferred("[name:spm&]NO %s !!!\n", __func__);
 	return false;
 }
 
@@ -262,7 +245,6 @@ static const struct platform_suspend_ops slp_suspend_ops = {
 __attribute__ ((weak))
 int spm_set_dpidle_wakesrc(u32 wakesrc, bool enable, bool replace)
 {
-	printk_deferred("[name:spm&]NO %s !!!\n", __func__);
 	return 0;
 }
 
@@ -275,9 +257,6 @@ int slp_set_wakesrc(u32 wakesrc, bool enable, bool ck26m_on)
 {
 	int r;
 	unsigned long flags;
-
-	printk_deferred("[name:spm&][SLP] wakesrc = 0x%x, enable = %u, ck26m_on = %u\n",
-		wakesrc, enable, ck26m_on);
 
 #if SLP_REPLACE_DEF_WAKESRC
 	if (wakesrc & WAKE_SRC_CFG_KEY)

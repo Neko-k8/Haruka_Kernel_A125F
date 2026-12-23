@@ -349,17 +349,19 @@ void mtk_idle_post_process_by_chip(
 	if (unlikely(idle_type < 0 || idle_type >= NR_IDLE_TYPES))
 		return;
 
-	/* get spm info */
-	__spm_get_wakeup_status(&wakesta);
-
 	/* clean up spm */
 	spm_idle_pcm_setup_after_wfi(idle_type, pwrctrl, op_cond);
 
 	/* setup vcore dvfs after idle scenario */
 	dvfsrc_md_scenario_update(0);
 
-	/* print log */
-	wr = mtk_idle_log[idle_type](idle_type, &wakesta, op_cond, idle_flag);
+	/* get spm info and print log only when needed */
+	if ((op_cond & MTK_IDLE_OPT_SLEEP_DPIDLE) ||
+			!(idle_flag & MTK_IDLE_LOG_DISABLE)) {
+		__spm_get_wakeup_status(&wakesta);
+		wr = mtk_idle_log[idle_type](
+			idle_type, &wakesta, op_cond, idle_flag);
+	}
 
 	/* unmask irq and restore cirq */
 	mtk_spm_irq_restore();
@@ -368,7 +370,7 @@ void mtk_idle_post_process_by_chip(
 	spin_unlock_irqrestore(&__spm_lock, flags);
 
 	/* [sleep dpidle only] */
-	if (op_cond & MTK_IDLE_OPT_SLEEP_DPIDLE) {
+	if ((op_cond & MTK_IDLE_OPT_SLEEP_DPIDLE)) {
 		/* post watch dog config */
 #if defined(CONFIG_MTK_WATCHDOG) && defined(CONFIG_MTK_WD_KICKER)
 		if (!wd_ret) {
@@ -433,13 +435,13 @@ static unsigned int mtk_dpidle_output_log(
 	bool print_log = false;
 	unsigned int wr = WR_NONE;
 
+	/* [sleep dpidle] always get wake reason for next wake period */
+	if (op_cond & MTK_IDLE_OPT_SLEEP_DPIDLE)
+		return __spm_output_wake_reason(wakesta, true, "sleep_dpidle");
+
 	/* No log for latency profiling case */
 	if (idle_flag & MTK_IDLE_LOG_DISABLE)
 		return WR_NONE;
-
-	/* [sleep dpidle] directly print */
-	if (op_cond & MTK_IDLE_OPT_SLEEP_DPIDLE)
-		return __spm_output_wake_reason(wakesta, true, "sleep_dpidle");
 
 	if (!(idle_flag & MTK_IDLE_LOG_REDUCE)) {
 		print_log = true;

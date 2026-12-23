@@ -18,7 +18,7 @@ static bool dpidle_force_vcore_lp_mode;
 
 unsigned long dp_cnt[NR_CPUS] = {0};
 static unsigned long dp_block_cnt[NR_REASONS] = {0};
-static unsigned int dpidle_flag = MTK_IDLE_LOG_REDUCE;
+static unsigned int dpidle_flag = MTK_IDLE_LOG_DISABLE;
 
 /* [ByChip] Internal weak functions: implemented in mtk_idle_cond_check.c */
 void __attribute__((weak)) mtk_idle_cg_monitor(int sel) {}

@@ -13,7 +13,7 @@
 
 static bool sodi_feature_enable = MTK_IDLE_FEATURE_ENABLE_SODI;
 static bool sodi_bypass_idle_cond;
-static unsigned int sodi_flag = MTK_IDLE_LOG_REDUCE;
+static unsigned int sodi_flag = MTK_IDLE_LOG_DISABLE;
 
 unsigned long so_cnt[NR_CPUS] = {0};
 static unsigned long so_block_cnt[NR_REASONS] = {0};
@@ -23,7 +23,7 @@ static bool sodi3_feature_enable = MTK_IDLE_FEATURE_ENABLE_SODI3;
 static bool sodi3_bypass_idle_cond;
 static bool sodi3_bypass_pwm_check;
 static unsigned int sodi3_force_vcore_lp_mode;
-static unsigned int sodi3_flag = MTK_IDLE_LOG_REDUCE;
+static unsigned int sodi3_flag = MTK_IDLE_LOG_DISABLE;
 
 unsigned long so3_cnt[NR_CPUS] = {0};
 static unsigned long so3_block_cnt[NR_REASONS] = {0};
