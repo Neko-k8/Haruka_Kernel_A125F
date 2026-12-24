@@ -163,7 +163,7 @@ static unsigned long erofs_shrink_workstation(struct erofs_sb_info *sbi,
 {
 	pgoff_t first_index = 0;
 	void *batch[PAGEVEC_SIZE];
-	unsigned int freed = 0;
+	unsigned long freed = 0;
 
 	int i, found;
 repeat:
