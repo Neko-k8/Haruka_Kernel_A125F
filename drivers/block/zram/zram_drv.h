@@ -41,6 +41,13 @@
  */
 #define ZRAM_FLAG_SHIFT 24
 
+/*
+ * The top bits of table.flags hold the boot time of the last access, in
+ * minutes. Upstream adds a ktime_t to every slot for this, which would cost
+ * 33 MiB of permanent memory on a 16 GiB device; 24 bits last for 31 years.
+ */
+#define ZRAM_ACTIME_SHIFT 40
+
 /* Flags for zram pages (table[page_no].flags) */
 enum zram_pageflags {
 	/* zram slot is locked */
@@ -87,6 +94,79 @@ struct zram_stats {
 	atomic64_t bd_reads;		/* no. of reads from backing device */
 	atomic64_t bd_writes;		/* no. of writes from backing device */
 #endif
+#ifdef CONFIG_ZRAM_LRU_WRITEBACK
+	atomic64_t bd_expire;
+	atomic64_t bd_objcnt;
+	atomic64_t bd_size;
+	atomic64_t bd_max_count;
+	atomic64_t bd_max_size;
+	atomic64_t bd_ppr_count;
+	atomic64_t bd_ppr_reads;
+	atomic64_t bd_ppr_writes;
+	atomic64_t bd_ppr_objcnt;
+	atomic64_t bd_ppr_size;
+	atomic64_t bd_ppr_max_count;
+	atomic64_t bd_ppr_max_size;
+	atomic64_t bd_objreads;
+	atomic64_t bd_objwrites;
+	atomic64_t lru_pages;
+#endif
+	atomic64_t dup_data_size;	/*
+					 * compressed size of pages
+					 * duplicated
+					 */
+	atomic64_t meta_data_size;	/* size of zram_entries */
+};
+
+#ifdef CONFIG_ZRAM_LRU_WRITEBACK
+#define ZRAM_WB_THRESHOLD 32
+#define NR_ZWBS 16
+#define NR_FALLOC_PAGES 512
+#define FALLOC_ALIGN_MASK (~(NR_FALLOC_PAGES - 1))
+struct zram_wb_header {
+	u32 index;
+	u32 size;
+};
+
+struct zram_wb_work {
+	struct work_struct work;
+	struct page *src_page;
+	struct page *dst_page;
+	struct bio *bio;
+	/*
+	 * Empty bio chained to the parent bio when the read came from the bio
+	 * path.  The parent must not complete before the compressed data is
+	 * decompressed into dst_page, so it is ended from zram_handle_comp_page().
+	 */
+	struct bio *bio_chain;
+	struct zram *zram;
+	unsigned long handle;
+};
+
+struct zram_wb_entry {
+	unsigned long index;
+	unsigned int offset;
+	unsigned int size;
+};
+
+struct zwbs {
+	struct zram_wb_entry entry[ZRAM_WB_THRESHOLD];
+	struct page *page;
+	u32 cnt;
+	u32 off;
+};
+
+void free_zwbs(struct zwbs **);
+int alloc_zwbs(struct zwbs **);
+bool zram_is_app_launch(void);
+int is_writeback_entry(swp_entry_t);
+void swap_add_to_list(struct list_head *, swp_entry_t);
+void swap_writeback_list(struct zwbs **, struct list_head *);
+#endif
+
+struct zram_hash {
+	spinlock_t lock;
+	struct rb_root rb_root;
 };
 
 struct zram {
@@ -111,7 +191,8 @@ struct zram {
 	/*
 	 * zram is claimed so open request will be failed
 	 */
-	bool claim; /* Protected by bdev->bd_mutex */
+	bool claim; /* Protected by disk->open_mutex */
+	bool use_dedup;
 	struct file *backing_dev;
 #ifdef CONFIG_ZRAM_WRITEBACK
 	spinlock_t wb_limit_lock;

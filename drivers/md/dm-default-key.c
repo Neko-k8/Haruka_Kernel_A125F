@@ -70,7 +70,7 @@ static void default_key_dtr(struct dm_target *ti)
 	int err;
 
 	if (dkc->dev) {
-		err = blk_crypto_evict_key(dkc->dev->bdev->bd_queue, &dkc->key);
+		err = blk_crypto_evict_key(dkc->dev->bdev->bd_disk->queue, &dkc->key);
 		if (err && err != -ENOKEY)
 			DMWARN("Failed to evict crypto key: %d", err);
 		dm_put_device(ti, dkc->dev);
@@ -247,7 +247,7 @@ static int default_key_ctr(struct dm_target *ti, unsigned int argc, char **argv)
 
 	err = blk_crypto_start_using_mode(cipher->mode_num, dun_bytes,
 					  dkc->sector_size, dkc->is_hw_wrapped,
-					  dkc->dev->bdev->bd_queue);
+					  dkc->dev->bdev->bd_disk->queue);
 	if (err) {
 		ti->error = "Error starting to use blk-crypto";
 		goto bad;

@@ -33,6 +33,18 @@
 #include <linux/sysfs.h>
 #include <linux/debugfs.h>
 #include <linux/cpuhotplug.h>
+#include <linux/kthread.h>
+#include <linux/freezer.h>
+#include <linux/jiffies.h>
+#include <linux/memcontrol.h>
+#include <linux/vmstat.h>
+#include <linux/statfs.h>
+#include <linux/swap.h>
+#include <linux/swapops.h>
+#include <linux/compat.h>
+#include <uapi/linux/falloc.h>
+#include <uapi/linux/sched/types.h>
+#include <linux/part_stat.h>
 
 #include "zram_drv.h"
 
@@ -207,14 +219,17 @@ static inline void zram_fill_page(void *ptr, unsigned long len,
 
 static bool page_same_filled(void *ptr, unsigned long *element)
 {
-	unsigned int pos;
 	unsigned long *page;
 	unsigned long val;
+	unsigned int pos, last_pos = PAGE_SIZE / sizeof(*page) - 1;
 
 	page = (unsigned long *)ptr;
 	val = page[0];
 
-	for (pos = 1; pos < PAGE_SIZE / sizeof(*page); pos++) {
+	if (val != page[last_pos])
+		return false;
+
+	for (pos = 1; pos < last_pos; pos++) {
 		if (val != page[pos])
 			return false;
 	}
@@ -414,7 +429,7 @@ static void reset_bdev(struct zram *zram)
 	zram->backing_dev = NULL;
 	zram->old_block_size = 0;
 	zram->bdev = NULL;
-	zram->disk->queue->backing_dev_info->capabilities |=
+	zram->disk->bdi->capabilities |=
 				BDI_CAP_SYNCHRONOUS_IO;
 	kvfree(zram->bitmap);
 	zram->bitmap = NULL;
@@ -497,9 +512,10 @@ static ssize_t backing_dev_store(struct device *dev,
 		goto out;
 	}
 
-	bdev = bdgrab(I_BDEV(inode));
-	err = blkdev_get(bdev, FMODE_READ | FMODE_WRITE | FMODE_EXCL, zram);
-	if (err < 0) {
+	bdev = blkdev_get_by_dev(inode->i_rdev,
+			FMODE_READ | FMODE_WRITE | FMODE_EXCL, zram);
+	if (IS_ERR(bdev)) {
+		err = PTR_ERR(bdev);
 		bdev = NULL;
 		goto out;
 	}
@@ -540,7 +556,7 @@ static ssize_t backing_dev_store(struct device *dev,
 	 * freely but in fact, IO is going on so finally could cause
 	 * use-after-free when the IO is really done.
 	 */
-	zram->disk->queue->backing_dev_info->capabilities &=
+	zram->disk->bdi->capabilities &=
 			~BDI_CAP_SYNCHRONOUS_IO;
 	up_write(&zram->init_lock);
 
@@ -607,7 +623,7 @@ static int read_from_bdev_async(struct zram *zram, struct bio_vec *bvec,
 {
 	struct bio *bio;
 
-	bio = bio_alloc(GFP_ATOMIC, 1);
+	bio = bio_alloc(GFP_NOIO, 1);
 	if (!bio)
 		return -ENOMEM;
 
@@ -637,14 +653,14 @@ static ssize_t writeback_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t len)
 {
 	struct zram *zram = dev_to_zram(dev);
-	unsigned long nr_pages = zram->disksize >> PAGE_SHIFT;
+	unsigned long nr_pages;
 	unsigned long index;
 	struct bio bio;
 	struct bio_vec bio_vec;
 	struct page *page;
-	ssize_t ret, sz;
+	ssize_t ret = len, sz;
 	char mode_buf[8];
-	int mode = -1;
+	int mode = -1, err;
 	unsigned long blk_idx = 0;
 
 	sz = strscpy(mode_buf, buf, sizeof(mode_buf));
@@ -673,6 +689,8 @@ static ssize_t writeback_store(struct device *dev,
 		ret = -ENODEV;
 		goto release_init_lock;
 	}
+
+	nr_pages = zram->disksize >> PAGE_SHIFT;
 
 	page = alloc_page(GFP_KERNEL);
 	if (!page) {
@@ -745,12 +763,17 @@ static ssize_t writeback_store(struct device *dev,
 		 * XXX: A single page IO would be inefficient for write
 		 * but it would be not bad as starter.
 		 */
-		ret = submit_bio_wait(&bio);
-		if (ret) {
+		err = submit_bio_wait(&bio);
+		if (err) {
 			zram_slot_lock(zram, index);
 			zram_clear_flag(zram, index, ZRAM_UNDER_WB);
 			zram_clear_flag(zram, index, ZRAM_IDLE);
 			zram_slot_unlock(zram, index);
+			/*
+			 * Return last IO error unless every IO were
+			 * not suceeded.
+			 */
+			ret = err;
 			continue;
 		}
 
@@ -788,7 +811,6 @@ next:
 
 	if (blk_idx)
 		free_block_bdev(zram, blk_idx);
-	ret = len;
 	__free_page(page);
 release_init_lock:
 	up_read(&zram->init_lock);
@@ -816,9 +838,9 @@ static void zram_sync_read(struct work_struct *work)
 }
 
 /*
- * Block layer want one ->make_request_fn to be active at a time
- * so if we use chained IO with parent IO in same context,
- * it's a deadlock. To avoid, it, it uses worker thread context.
+ * Block layer want one ->submit_bio to be active at a time, so if we use
+ * chained IO with parent IO in same context, it's a deadlock. To avoid that,
+ * use a worker thread context.
  */
 static int read_from_bdev_sync(struct zram *zram, struct bio_vec *bvec,
 				unsigned long entry, struct bio *bio)
@@ -855,6 +877,229 @@ static int read_from_bdev(struct zram *zram, struct bio_vec *bvec,
 	else
 		return read_from_bdev_async(zram, bvec, entry, parent);
 }
+
+#ifdef CONFIG_ZRAM_LRU_WRITEBACK
+static void zram_handle_remain(struct zram *zram, struct page *page,
+				unsigned int blk_idx)
+{
+	struct zram_wb_header *zhdr;
+	unsigned long alloced_pages;
+	unsigned long handle;
+	unsigned int offset = 0;
+	unsigned int size;
+	u32 index;
+	u8 *mem, *src, *dst;
+
+	mem = kmap_atomic(page);
+	while (offset + sizeof(struct zram_wb_header) < PAGE_SIZE) {
+		zhdr = (struct zram_wb_header *)(mem + offset);
+		index = zhdr->index;
+		size = zhdr->size;
+
+		/*
+		 * Invalid index or size: this is the end of the packed objects
+		 * or a corrupted page.  Objects never span a page here (see
+		 * zram_writeback_fill_page()), so a size that does not fit in
+		 * the rest of the page is bogus and must not be used to step
+		 * the u32 offset, which could wrap and loop forever.
+		 */
+		if (index >= (zram->disksize >> PAGE_SHIFT) ||
+		    size > PAGE_SIZE - sizeof(struct zram_wb_header) - offset)
+			break;
+
+		if (!zram_slot_trylock(zram, index))
+			goto next;
+
+		if (!zram_allocated(zram, index) ||
+			!zram_test_flag(zram, index, ZRAM_WB) ||
+			zram_test_flag(zram, index, ZRAM_READ_BDEV)) {
+			zram_slot_unlock(zram, index);
+			goto next;
+		}
+		handle = zram_get_element(zram, index);
+		if ((handle >> (PAGE_SHIFT * 2)) != blk_idx ||
+			((handle >> PAGE_SHIFT) & (PAGE_SIZE - 1)) != offset ||
+			(handle & (PAGE_SIZE - 1)) != size) {
+			zram_slot_unlock(zram, index);
+			goto next;
+		}
+		atomic64_inc(&zram->stats.bd_objreads);
+
+		handle = zs_malloc(zram->mem_pool, size,
+				__GFP_KSWAPD_RECLAIM |
+				__GFP_NOWARN |
+				__GFP_HIGHMEM |
+				__GFP_MOVABLE);
+		if (!handle) {
+			zram_slot_unlock(zram, index);
+			break;
+		}
+		alloced_pages = zs_get_total_pages(zram->mem_pool);
+		update_used_max(zram, alloced_pages);
+
+		dst = zs_map_object(zram->mem_pool, handle, ZS_MM_WO);
+		src = (u8 *)(zhdr + 1);
+		memcpy(dst, src, size);
+		zs_unmap_object(zram->mem_pool, handle);
+
+		atomic64_add(size, &zram->stats.compr_data_size);
+		zram_free_page(zram, index);
+		zram_set_element(zram, index, handle);
+		zram_set_obj_size(zram, index, size);
+		zram_slot_unlock(zram, index);
+		atomic64_inc(&zram->stats.pages_stored);
+next:
+		offset += (size + sizeof(struct zram_wb_header));
+	}
+	kunmap_atomic(mem);
+	free_block_bdev(zram, blk_idx);
+	atomic64_inc(&zram->stats.bd_objcnt);
+	count_vm_event(SQZR_OBJCNT);
+}
+
+static void zram_handle_comp_page(struct work_struct *work)
+{
+	struct zram_wb_work *zw = container_of(work, struct zram_wb_work, work);
+	struct zram_wb_header *zhdr;
+	struct zram *zram = zw->zram;
+	struct zcomp_strm *zstrm;
+	struct page *src_page = zw->src_page;
+	struct page *dst_page = zw->dst_page;
+	struct bio *bio = zw->bio;
+	unsigned long handle;
+	unsigned int blk_idx = zw->handle >> (PAGE_SHIFT * 2);
+	unsigned int offset = (zw->handle >> PAGE_SHIFT) & (PAGE_SIZE - 1);
+	unsigned int size = zw->handle & (PAGE_SIZE - 1);
+	u8 *src, *dst;
+	int ret;
+	unsigned long flags;
+
+	src = kmap_atomic(src_page);
+	zhdr = (struct zram_wb_header *)(src + offset);
+	handle = zhdr->index;
+	BUG_ON(zhdr->size != size);
+
+	dst = kmap_atomic(dst_page);
+	zstrm = zcomp_stream_get(zram->comp);
+	ret = zcomp_decompress(zstrm,
+		src + offset + sizeof(struct zram_wb_header), size, dst);
+	zcomp_stream_put(zram->comp);
+	if (ret) {
+		pr_err("%s Decompression failed! err=%d offset=%u size=%u addr=%p\n",
+			__func__, ret, offset, size, src);
+		print_hex_dump(KERN_ERR, "", DUMP_PREFIX_OFFSET, 16, 1,
+				src, PAGE_SIZE, 1);
+		BUG_ON(ret);
+	}
+	kunmap_atomic(dst);
+	kunmap_atomic(src);
+
+	zram_slot_lock(zram, handle);
+	zram_clear_flag(zram, handle, ZRAM_READ_BDEV);
+	zram_slot_unlock(zram, handle);
+
+	/* increment refcount to prevent freeing block */
+	spin_lock_irqsave(&zram->wb_table_lock, flags);
+	if (zram->wb_table)
+		zram->wb_table[blk_idx]++;
+	spin_unlock_irqrestore(&zram->wb_table_lock, flags);
+
+	if (zw->bio_chain) {
+		/* bio path: finish the parent only now, after decompression */
+		if (bio->bi_status)
+			zw->bio_chain->bi_status = bio->bi_status;
+		bio_endio(zw->bio_chain);
+	} else {
+		/* ->rw_page() path: no parent bio, unlock the page directly */
+		page_endio(dst_page, op_is_write(bio_op(bio)),
+				blk_status_to_errno(bio->bi_status));
+	}
+	bio_put(bio);
+
+	zram_handle_remain(zram, src_page, blk_idx);
+	kfree(zw);
+	__free_page(src_page);
+}
+
+static void zram_comp_page_end_io(struct bio *bio)
+{
+	struct page *page = bio->bi_io_vec[0].bv_page;
+	struct zram_wb_work *zw = (struct zram_wb_work *)page_private(page);
+
+	INIT_WORK(&zw->work, zram_handle_comp_page);
+	schedule_work(&zw->work);
+}
+
+static int read_comp_from_bdev(struct zram *zram, struct bio_vec *bvec,
+			unsigned long handle, struct bio *parent)
+{
+	struct zram_wb_work *zw;
+	struct bio *bio;
+	struct page *page;
+	unsigned long blk_idx = handle >> (PAGE_SHIFT * 2);
+
+	atomic64_inc(&zram->stats.bd_reads);
+	count_vm_event(SQZR_READ);
+
+	bio = bio_alloc(GFP_NOIO, 1);
+	if (!bio)
+		return -ENOMEM;
+
+	page = alloc_page(GFP_NOIO|__GFP_HIGHMEM);
+	if (!page) {
+		pr_info("%s failed to alloc page", __func__);
+		bio_put(bio);
+		return -ENOMEM;
+	}
+	zw = kzalloc(sizeof(struct zram_wb_work), GFP_NOIO);
+	if (!zw) {
+		__free_page(page);
+		bio_put(bio);
+		return -ENOMEM;
+	}
+	zw->src_page = page;
+	zw->dst_page = bvec->bv_page;
+	zw->zram = zram;
+	zw->bio = bio;
+	zw->handle = handle;
+	set_page_private(page, (unsigned long)zw);
+
+	bio->bi_iter.bi_sector = blk_idx * (PAGE_SIZE >> 9);
+	bio_set_dev(bio, zram->bdev);
+	if (!bio_add_page(bio, page, PAGE_SIZE, 0)) {
+		kfree(zw);
+		__free_page(page);
+		bio_put(bio);
+		return -EIO;
+	}
+
+	/*
+	 * Always keep our own completion: the data has to be decompressed
+	 * before anybody is told the read is done.  Chaining the read bio
+	 * itself to the parent would replace bi_end_io with bio_chain_endio()
+	 * and the parent (swap-in) would complete with undecompressed data.
+	 * Chain a separate empty bio instead and end it from
+	 * zram_handle_comp_page() (same scheme as Samsung's SM-S911B/S948B).
+	 */
+	bio->bi_opf = REQ_OP_READ;
+	bio->bi_end_io = zram_comp_page_end_io;
+
+	if (parent) {
+		zw->bio_chain = bio_alloc(GFP_NOIO, 1);
+		if (!zw->bio_chain) {
+			kfree(zw);
+			__free_page(page);
+			bio_put(bio);
+			return -ENOMEM;
+		}
+		zw->bio_chain->bi_opf = parent->bi_opf;
+		bio_chain(zw->bio_chain, parent);
+	}
+
+	submit_bio(bio);
+	return 1;
+}
+#endif
 #else
 static inline void reset_bdev(struct zram *zram) {};
 static int read_from_bdev(struct zram *zram, struct bio_vec *bvec,
@@ -1035,6 +1280,56 @@ static ssize_t comp_algorithm_store(struct device *dev,
 	up_write(&zram->init_lock);
 	return len;
 }
+
+static ssize_t use_dedup_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	bool val;
+	struct zram *zram = dev_to_zram(dev);
+
+	down_read(&zram->init_lock);
+	val = zram->use_dedup;
+	up_read(&zram->init_lock);
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n", (int)val);
+}
+
+#ifdef CONFIG_ZRAM_DEDUP
+static ssize_t use_dedup_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t len)
+{
+	int val;
+	struct zram *zram = dev_to_zram(dev);
+
+	if (kstrtoint(buf, 10, &val) || (val != 0 && val != 1))
+		return -EINVAL;
+
+#ifdef CONFIG_ZRAM_WRITEBACK
+	/*
+	 * Deduplication stores a struct zram_entry pointer in the slot
+	 * element, while the writeback paths treat the element as a raw
+	 * zsmalloc handle and map it directly.  With both enabled the
+	 * writeback thread spins on a bogus handle and the system hangs.
+	 * Refuse to turn dedup on; writing 0 is still accepted.
+	 */
+	if (val) {
+		pr_warn_once("%s: dedup is not supported with writeback, refusing use_dedup=1\n",
+			     zram->disk->disk_name);
+		return -EOPNOTSUPP;
+	}
+#endif
+
+	down_write(&zram->init_lock);
+	if (init_done(zram)) {
+		up_write(&zram->init_lock);
+		pr_info("Can't change dedup usage for initialized device\n");
+		return -EBUSY;
+	}
+	zram->use_dedup = val;
+	up_write(&zram->init_lock);
+	return len;
+}
+#endif
 
 static ssize_t compact_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t len)
@@ -1232,8 +1527,26 @@ out:
 	atomic64_dec(&zram->stats.pages_stored);
 	zram_set_handle(zram, index, 0);
 	zram_set_obj_size(zram, index, 0);
-	WARN_ON_ONCE(zram->table[index].flags &
-		~(1UL << ZRAM_LOCK | 1UL << ZRAM_UNDER_WB));
+#ifdef CONFIG_ZRAM_LRU_WRITEBACK
+	if (zram_test_flag(zram, index, ZRAM_UNDER_PPR))
+		zram_clear_flag(zram, index, ZRAM_UNDER_PPR);
+	spin_lock_irqsave(&zram->list_lock, flags);
+	if (!list_empty(&zram->table[index].lru_list)) {
+		list_del_init(&zram->table[index].lru_list);
+		if (zram_test_flag(zram, index, ZRAM_LRU)) {
+			zram_clear_flag(zram, index, ZRAM_LRU);
+			atomic64_dec(&zram->stats.lru_pages);
+		}
+	}
+	spin_unlock_irqrestore(&zram->list_lock, flags);
+#endif
+	/* The access time kept in the upper bits dies with the slot. */
+	zram->table[index].flags &= BIT(ZRAM_ACTIME_SHIFT) - 1;
+	if (WARN_ON_ONCE(zram->table[index].flags &
+		~(1UL << ZRAM_LOCK | 1UL << ZRAM_UNDER_WB)))
+		pr_warn("zram: stale flags after free: index=%u flags=%#lx (LOCK=%d UNDER_WB=%d SAME=%d WB=%d)\n",
+			index, zram->table[index].flags, ZRAM_LOCK,
+			ZRAM_UNDER_WB, ZRAM_SAME, ZRAM_WB);
 }
 
 static int __zram_bvec_read(struct zram *zram, struct page *page, u32 index,
@@ -1533,12 +1846,7 @@ static void zram_bio_discard(struct zram *zram, u32 index,
 static int zram_bvec_rw(struct zram *zram, struct bio_vec *bvec, u32 index,
 			int offset, unsigned int op, struct bio *bio)
 {
-	unsigned long start_time = jiffies;
-	struct request_queue *q = zram->disk->queue;
 	int ret;
-
-	generic_start_io_acct(q, op, bvec->bv_len >> SECTOR_SHIFT,
-			&zram->disk->part0);
 
 	if (!op_is_write(op)) {
 		atomic64_inc(&zram->stats.num_reads);
@@ -1548,8 +1856,6 @@ static int zram_bvec_rw(struct zram *zram, struct bio_vec *bvec, u32 index,
 		atomic64_inc(&zram->stats.num_writes);
 		ret = zram_bvec_write(zram, bvec, index, offset, bio);
 	}
-
-	generic_end_io_acct(q, op, &zram->disk->part0, start_time);
 
 	zram_slot_lock(zram, index);
 	zram_accessed(zram, index);
@@ -1571,6 +1877,7 @@ static void __zram_make_request(struct zram *zram, struct bio *bio)
 	u32 index;
 	struct bio_vec bvec;
 	struct bvec_iter iter;
+	unsigned long start_time;
 
 	index = bio->bi_iter.bi_sector >> SECTORS_PER_PAGE_SHIFT;
 	offset = (bio->bi_iter.bi_sector &
@@ -1586,6 +1893,7 @@ static void __zram_make_request(struct zram *zram, struct bio *bio)
 		break;
 	}
 
+	start_time = bio_start_io_acct(bio);
 	bio_for_each_segment(bvec, bio, iter) {
 		struct bio_vec bv = bvec;
 		unsigned int unwritten = bvec.bv_len;
@@ -1594,8 +1902,10 @@ static void __zram_make_request(struct zram *zram, struct bio *bio)
 			bv.bv_len = min_t(unsigned int, PAGE_SIZE - offset,
 							unwritten);
 			if (zram_bvec_rw(zram, &bv, index, offset,
-					 bio_op(bio), bio) < 0)
-				goto out;
+					 bio_op(bio), bio) < 0) {
+				bio->bi_status = BLK_STS_IOERR;
+				break;
+			}
 
 			bv.bv_offset += bv.bv_len;
 			unwritten -= bv.bv_len;
@@ -1603,20 +1913,16 @@ static void __zram_make_request(struct zram *zram, struct bio *bio)
 			update_position(&index, &offset, &bv);
 		} while (unwritten);
 	}
-
+	bio_end_io_acct(bio, start_time);
 	bio_endio(bio);
-	return;
-
-out:
-	bio_io_error(bio);
 }
 
 /*
  * Handler function for all zram I/O requests.
  */
-static blk_qc_t zram_make_request(struct request_queue *queue, struct bio *bio)
+static blk_qc_t zram_submit_bio(struct bio *bio)
 {
-	struct zram *zram = queue->queuedata;
+	struct zram *zram = bio->bi_bdev->bd_disk->private_data;
 
 	if (!valid_io_request(zram, bio->bi_iter.bi_sector,
 					bio->bi_iter.bi_size)) {
@@ -1656,6 +1962,7 @@ static int zram_rw_page(struct block_device *bdev, sector_t sector,
 	u32 index;
 	struct zram *zram;
 	struct bio_vec bv;
+	unsigned long start_time;
 
 	if (PageTransHuge(page))
 		return -ENOTSUPP;
@@ -1674,7 +1981,9 @@ static int zram_rw_page(struct block_device *bdev, sector_t sector,
 	bv.bv_len = PAGE_SIZE;
 	bv.bv_offset = 0;
 
+	start_time = disk_start_io_acct(bdev->bd_disk, SECTORS_PER_PAGE, op);
 	ret = zram_bvec_rw(zram, &bv, index, offset, op, NULL);
+	disk_end_io_acct(bdev->bd_disk, op, start_time);
 out:
 	/*
 	 * If I/O fails, just return error(ie, non-zero) without
@@ -1718,15 +2027,16 @@ static void zram_reset_device(struct zram *zram)
 	disksize = zram->disksize;
 	zram->disksize = 0;
 
-	set_capacity(zram->disk, 0);
-	part_stat_set_all(&zram->disk->part0, 0);
+	set_capacity_and_notify(zram->disk, 0);
+	part_stat_set_all(zram->disk->part0, 0);
 
-	up_write(&zram->init_lock);
 	/* I/O operation under all of CPU are done so let's free */
 	zram_meta_free(zram, disksize);
 	memset(&zram->stats, 0, sizeof(zram->stats));
 	zcomp_destroy(comp);
 	reset_bdev(zram);
+
+	up_write(&zram->init_lock);
 }
 
 static ssize_t disksize_store(struct device *dev,
@@ -1764,9 +2074,7 @@ static ssize_t disksize_store(struct device *dev,
 
 	zram->comp = comp;
 	zram->disksize = disksize;
-	set_capacity(zram->disk, zram->disksize >> SECTOR_SHIFT);
-
-	revalidate_disk(zram->disk);
+	set_capacity_and_notify(zram->disk, zram->disksize >> SECTOR_SHIFT);
 	up_write(&zram->init_lock);
 
 	return len;
@@ -1794,31 +2102,28 @@ static ssize_t reset_store(struct device *dev,
 		return -EINVAL;
 
 	zram = dev_to_zram(dev);
-	bdev = bdget_disk(zram->disk, 0);
-	if (!bdev)
-		return -ENOMEM;
+	bdev = zram->disk->part0;
 
-	mutex_lock(&bdev->bd_mutex);
+	mutex_lock(&bdev->bd_disk->open_mutex);
 	/* Do not reset an active device or claimed device */
 	if (bdev->bd_openers || zram->claim) {
-		mutex_unlock(&bdev->bd_mutex);
-		bdput(bdev);
+		mutex_unlock(&bdev->bd_disk->open_mutex);
 		return -EBUSY;
 	}
 
 	/* From now on, anyone can't open /dev/zram[0-9] */
 	zram->claim = true;
-	mutex_unlock(&bdev->bd_mutex);
-
+	mutex_unlock(&bdev->bd_disk->open_mutex);
+#ifdef CONFIG_ZRAM_LRU_WRITEBACK
+	stop_lru_writeback(zram);
+#endif
 	/* Make sure all the pending I/O are finished */
 	fsync_bdev(bdev);
 	zram_reset_device(zram);
-	revalidate_disk(zram->disk);
-	bdput(bdev);
 
-	mutex_lock(&bdev->bd_mutex);
+	mutex_lock(&bdev->bd_disk->open_mutex);
 	zram->claim = false;
-	mutex_unlock(&bdev->bd_mutex);
+	mutex_unlock(&bdev->bd_disk->open_mutex);
 
 	return len;
 }
@@ -1828,7 +2133,7 @@ static int zram_open(struct block_device *bdev, fmode_t mode)
 	int ret = 0;
 	struct zram *zram;
 
-	WARN_ON(!mutex_is_locked(&bdev->bd_mutex));
+	WARN_ON(!mutex_is_locked(&bdev->bd_disk->open_mutex));
 
 	zram = bdev->bd_disk->private_data;
 	/* zram was claimed to reset so open request fails */
@@ -1840,6 +2145,7 @@ static int zram_open(struct block_device *bdev, fmode_t mode)
 
 static const struct block_device_operations zram_devops = {
 	.open = zram_open,
+	.submit_bio = zram_submit_bio,
 	.swap_slot_free_notify = zram_slot_free_notify,
 	.rw_page = zram_rw_page,
 	.owner = THIS_MODULE
@@ -1860,6 +2166,11 @@ static DEVICE_ATTR_WO(writeback);
 static DEVICE_ATTR_RW(writeback_limit);
 static DEVICE_ATTR_RW(writeback_limit_enable);
 #endif
+#ifdef CONFIG_ZRAM_DEDUP
+static DEVICE_ATTR_RW(use_dedup);
+#else
+static DEVICE_ATTR_RO(use_dedup);
+#endif
 
 static struct attribute *zram_disk_attrs[] = {
 	&dev_attr_disksize.attr,
@@ -1877,6 +2188,7 @@ static struct attribute *zram_disk_attrs[] = {
 	&dev_attr_writeback_limit.attr,
 	&dev_attr_writeback_limit_enable.attr,
 #endif
+	&dev_attr_use_dedup.attr,
 	&dev_attr_io_stat.attr,
 	&dev_attr_mm_stat.attr,
 #ifdef CONFIG_ZRAM_WRITEBACK
@@ -1902,7 +2214,6 @@ static const struct attribute_group *zram_disk_attr_groups[] = {
 static int zram_add(void)
 {
 	struct zram *zram;
-	struct request_queue *queue;
 	int ret, device_id;
 
 	zram = kzalloc(sizeof(struct zram), GFP_KERNEL);
@@ -1918,30 +2229,27 @@ static int zram_add(void)
 #ifdef CONFIG_ZRAM_WRITEBACK
 	spin_lock_init(&zram->wb_limit_lock);
 #endif
-	queue = blk_alloc_queue(GFP_KERNEL);
-	if (!queue) {
-		pr_err("Error allocating disk queue for device %d\n",
+#ifdef CONFIG_ZRAM_LRU_WRITEBACK
+	INIT_LIST_HEAD(&zram->list);
+	spin_lock_init(&zram->list_lock);
+	spin_lock_init(&zram->wb_table_lock);
+	spin_lock_init(&zram->bitmap_lock);
+	mutex_init(&zram->blk_bitmap_lock);
+#endif
+
+	/* gendisk structure */
+	zram->disk = blk_alloc_disk(NUMA_NO_NODE);
+	if (!zram->disk) {
+		pr_err("Error allocating disk structure for device %d\n",
 			device_id);
 		ret = -ENOMEM;
 		goto out_free_idr;
 	}
 
-	blk_queue_make_request(queue, zram_make_request);
-
-	/* gendisk structure */
-	zram->disk = alloc_disk(1);
-	if (!zram->disk) {
-		pr_err("Error allocating disk structure for device %d\n",
-			device_id);
-		ret = -ENOMEM;
-		goto out_free_queue;
-	}
-
 	zram->disk->major = zram_major;
 	zram->disk->first_minor = device_id;
+	zram->disk->minors = 1;
 	zram->disk->fops = &zram_devops;
-	zram->disk->queue = queue;
-	zram->disk->queue->queuedata = zram;
 	zram->disk->private_data = zram;
 	snprintf(zram->disk->disk_name, 16, "zram%d", device_id);
 
@@ -1975,8 +2283,9 @@ static int zram_add(void)
 	if (ZRAM_LOGICAL_BLOCK_SIZE == PAGE_SIZE)
 		blk_queue_max_write_zeroes_sectors(zram->disk->queue, UINT_MAX);
 
-	zram->disk->queue->backing_dev_info->capabilities |=
-			(BDI_CAP_STABLE_WRITES | BDI_CAP_SYNCHRONOUS_IO);
+	zram->disk->bdi->capabilities |=
+			BDI_CAP_SYNCHRONOUS_IO;
+	blk_queue_flag_set(QUEUE_FLAG_STABLE_WRITES, zram->disk->queue);
 	disk_to_dev(zram->disk)->groups = zram_disk_attr_groups;
 	add_disk(zram->disk);
 
@@ -1986,8 +2295,6 @@ static int zram_add(void)
 	pr_info("Added device: %s\n", zram->disk->disk_name);
 	return device_id;
 
-out_free_queue:
-	blk_cleanup_queue(queue);
 out_free_idr:
 	idr_remove(&zram_index_idr, device_id);
 out_free_dev:
@@ -1997,33 +2304,26 @@ out_free_dev:
 
 static int zram_remove(struct zram *zram)
 {
-	struct block_device *bdev;
+	struct block_device *bdev = zram->disk->part0;
 
-	bdev = bdget_disk(zram->disk, 0);
-	if (!bdev)
-		return -ENOMEM;
-
-	mutex_lock(&bdev->bd_mutex);
+	mutex_lock(&bdev->bd_disk->open_mutex);
 	if (bdev->bd_openers || zram->claim) {
-		mutex_unlock(&bdev->bd_mutex);
-		bdput(bdev);
+		mutex_unlock(&bdev->bd_disk->open_mutex);
 		return -EBUSY;
 	}
 
 	zram->claim = true;
-	mutex_unlock(&bdev->bd_mutex);
+	mutex_unlock(&bdev->bd_disk->open_mutex);
 
 	zram_debugfs_unregister(zram);
 	/* Make sure all the pending I/O are finished */
 	fsync_bdev(bdev);
 	zram_reset_device(zram);
-	bdput(bdev);
 
 	pr_info("Removed device: %s\n", zram->disk->disk_name);
 
 	del_gendisk(zram->disk);
-	blk_cleanup_queue(zram->disk->queue);
-	put_disk(zram->disk);
+	blk_cleanup_disk(zram->disk);
 	kfree(zram);
 	return 0;
 }

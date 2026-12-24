@@ -815,7 +815,7 @@ out:
 
 static int simple_mmc_erase_partition(unsigned char *name)
 {
-	struct hd_struct part = {0};
+	struct msdc_part_info part = {0};
 
 	/* just support erase cache & data partition now */
 	if (name &&

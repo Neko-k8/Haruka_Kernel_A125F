@@ -1069,17 +1069,6 @@ static void __init do_pre_smp_initcalls(void)
 	shigure_trace("do_pre_smp_initcalls: done");
 }
 
-/*
- * This function requests modules which should be loaded by default and is
- * called twice right after initrd is mounted and right before init is
- * exec'd.  If such modules are on either initrd or rootfs, they will be
- * loaded before control is passed to userland.
- */
-void __init load_default_modules(void)
-{
-	load_default_elevator_module();
-}
-
 static int run_init_process(const char *init_filename)
 {
 	int ret;
@@ -1285,6 +1274,5 @@ static noinline void __init kernel_init_freeable(void)
 	 */
 
 	integrity_load_keys();
-	load_default_modules();
 	shigure_trace("kernel_init_freeable: done");
 }

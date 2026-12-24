@@ -76,30 +76,37 @@ u32 msdc_get_other_capacity(struct msdc_host *host, char *name)
 	return device_other_capacity;
 }
 
-int msdc_get_part_info(unsigned char *name, struct hd_struct *part)
+int msdc_get_part_info(unsigned char *name, struct msdc_part_info *part)
 {
-	struct disk_part_iter piter;
-	struct hd_struct *l_part;
+	struct block_device *bdev, *p;
 	struct gendisk *disk;
-	int ret = 0, partno;
+	unsigned long idx;
+	int ret = 0;
 	dev_t devt;
 
 	devt = blk_lookup_devt("mmcblk0", 0);
-	disk = get_gendisk(devt, &partno);
-
-	if (!disk)
+	if (!devt)
 		return 0;
 
-	disk_part_iter_init(&piter, disk, 0);
-	while ((l_part = disk_part_iter_next(&piter))) {
-		if (!strncmp(l_part->info->volname, name, strlen(name))) {
-			memcpy(part, l_part, sizeof(struct hd_struct));
-			ret = 1;
-			break;
-		}
-	}
-	disk_part_iter_exit(&piter);
+	bdev = blkdev_get_no_open(devt);
+	if (!bdev)
+		return 0;
+	disk = bdev->bd_disk;
 
+	rcu_read_lock();
+	xa_for_each(&disk->part_tbl, idx, p) {
+		if (p->bd_partno == 0
+		    || !p->bd_meta_info
+		    || strncmp(p->bd_meta_info->volname, name, strlen(name)))
+			continue;
+		part->start_sect = p->bd_start_sect;
+		part->nr_sects = bdev_nr_sectors(p);
+		ret = 1;
+		break;
+	}
+	rcu_read_unlock();
+
+	blkdev_put_no_open(bdev);
 	return ret;
 }
 
@@ -139,7 +146,7 @@ int msdc_can_apply_cache(unsigned long long start_addr,
 
 void msdc_get_cache_region(struct work_struct *work)
 {
-	struct hd_struct part = {0};
+	struct msdc_part_info part = {0};
 	static int retry;
 
 	if (msdc_get_part_info("cache", &part)) {
@@ -147,7 +154,7 @@ void msdc_get_cache_region(struct work_struct *work)
 		g_cache_part_end = g_cache_part_start + part.nr_sects;
 	}
 
-	memset(&part, 0, sizeof(struct hd_struct));
+	memset(&part, 0, sizeof(struct msdc_part_info));
 	if (msdc_get_part_info("userdata", &part)) {
 		g_usrdata_part_start = part.start_sect;
 		g_usrdata_part_end = g_usrdata_part_start + part.nr_sects;

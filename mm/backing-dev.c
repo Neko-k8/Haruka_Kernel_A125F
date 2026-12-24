@@ -571,8 +571,8 @@ static void cgwb_release_workfn(struct work_struct *work)
 
 	css_put(wb->memcg_css);
 
-	/* triggers blkg destruction if cgwb_refcnt becomes zero */
-	blkcg_cgwb_put(blkcg);
+	/* triggers blkg destruction if no online users left */
+	blkcg_unpin_online(blkcg);
 
 	css_put(wb->blkcg_css);
 	mutex_unlock(&wb->bdi->cgwb_release_mutex);
@@ -675,7 +675,7 @@ static int cgwb_create(struct backing_dev_info *bdi,
 			list_add_tail_rcu(&wb->bdi_node, &bdi->wb_list);
 			list_add(&wb->memcg_node, memcg_cgwb_list);
 			list_add(&wb->blkcg_node, blkcg_cgwb_list);
-			blkcg_cgwb_get(blkcg);
+			blkcg_pin_online(blkcg);
 			css_get(memcg_css);
 			css_get(blkcg_css);
 		}
@@ -1023,6 +1023,13 @@ int bdi_register_owner(struct backing_dev_info *bdi, struct device *owner)
 	return 0;
 }
 EXPORT_SYMBOL(bdi_register_owner);
+
+void bdi_set_owner(struct backing_dev_info *bdi, struct device *owner)
+{
+	WARN_ON_ONCE(bdi->owner);
+	bdi->owner = owner;
+	get_device(owner);
+}
 
 /*
  * Remove bdi from bdi_list, and ensure that it is no longer visible

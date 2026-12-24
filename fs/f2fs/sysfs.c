@@ -109,11 +109,6 @@ static ssize_t free_segments_show(struct f2fs_attr *a,
 static ssize_t lifetime_write_kbytes_show(struct f2fs_attr *a,
 		struct f2fs_sb_info *sbi, char *buf)
 {
-	struct super_block *sb = sbi->sb;
-
-	if (!sb->s_bdev->bd_part)
-		return sprintf(buf, "0\n");
-
 	return sprintf(buf, "%llu\n",
 			(unsigned long long)(sbi->kbytes_written +
 			BD_PART_WRITTEN(sbi)));
@@ -157,11 +152,7 @@ errout:
 static ssize_t features_show(struct f2fs_attr *a,
 		struct f2fs_sb_info *sbi, char *buf)
 {
-	struct super_block *sb = sbi->sb;
 	int len = 0;
-
-	if (!sb->s_bdev->bd_part)
-		return sprintf(buf, "0\n");
 
 	if (f2fs_sb_has_encrypt(sbi))
 		len += scnprintf(buf, PAGE_SIZE - len, "%s",
@@ -551,8 +542,7 @@ static void __sec_bigdata_init_value(struct f2fs_sb_info *sbi,
 		sbi->sec_stat.max_inmem_pages = 0;
 		sbi->sec_stat.drop_inmem_all = 0;
 		sbi->sec_stat.drop_inmem_files = 0;
-		if (sbi->sb->s_bdev->bd_part)
-			sbi->sec_stat.kwritten_byte = BD_PART_WRITTEN(sbi);
+		sbi->sec_stat.kwritten_byte = BD_PART_WRITTEN(sbi);
 		sbi->sec_stat.fs_por_error = 0;
 		sbi->sec_stat.fs_error = 0;
 		sbi->sec_stat.max_undiscard_blks = 0;
@@ -649,9 +639,8 @@ static ssize_t f2fs_sbi_show(struct f2fs_attr *a,
 		u64 kbytes_written = 0;
 		int len = 0;
 
-		if (sbi->sb->s_bdev->bd_part)
-			kbytes_written = BD_PART_WRITTEN(sbi) -
-					 sbi->sec_stat.kwritten_byte;
+		kbytes_written = BD_PART_WRITTEN(sbi) -
+				 sbi->sec_stat.kwritten_byte;
 
 		len = snprintf(buf, PAGE_SIZE, "\"%s\":\"%llu\",\"%s\":\"%llu\","
 		"\"%s\":\"%llu\",\"%s\":\"%llu\",\"%s\":\"%llu\",\"%s\":\"%llu\","

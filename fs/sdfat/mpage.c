@@ -300,22 +300,13 @@ static void __page_write_endio(struct page *page, int err)
 static void __mpage_write_end_io(struct bio *bio, int err)
 {
 	struct bio_vec *bv;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 2, 0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)
 	struct bvec_iter_all iter_all;
 
 	ASSERT(bio_data_dir(bio) == WRITE); /* only write */
 
 	/* Use bio_for_each_segemnt_all() to support multi-page bvec */
 	bio_for_each_segment_all(bv, bio, iter_all)
-		__page_write_endio(bv->bv_page, err);
-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)
-	struct bvec_iter_all iter_all;
-	int i;
-
-	ASSERT(bio_data_dir(bio) == WRITE); /* only write */
-
-	/* Use bio_for_each_segemnt_all() to support multi-page bvec */
-	bio_for_each_segment_all(bv, bio, i, iter_all)
 		__page_write_endio(bv->bv_page, err);
 #else
 	ASSERT(bio_data_dir(bio) == WRITE); /* only write */

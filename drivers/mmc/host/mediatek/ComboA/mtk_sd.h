@@ -691,11 +691,15 @@ unsigned int msdc_do_cmdq_command(struct msdc_host *host,
 #endif
 
 /* Function provided by msdc_partition.c */
+struct msdc_part_info {
+	unsigned long long start_sect;
+	unsigned long long nr_sects;
+};
 int msdc_can_apply_cache(unsigned long long start_addr,
 	unsigned int size);
 int msdc_check_otp_ops(unsigned int opcode, unsigned long long start_addr,
 	unsigned int size);
-int msdc_get_part_info(unsigned char *name, struct hd_struct *part);
+int msdc_get_part_info(unsigned char *name, struct msdc_part_info *part);
 u64 msdc_get_user_capacity(struct msdc_host *host);
 u32 msdc_get_other_capacity(struct msdc_host *host, char *name);
 

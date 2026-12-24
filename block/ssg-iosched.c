@@ -9,7 +9,6 @@
  */
 #include <linux/kernel.h>
 #include <linux/fs.h>
-#include <linux/ktime.h>
 #include <linux/blkdev.h>
 #include <linux/blk-mq.h>
 #include <linux/bio.h>
@@ -28,6 +27,7 @@
 #include "blk-mq-debugfs.h"
 #include "blk-mq-sched.h"
 #include "ssg.h"
+#include "blk-sec.h"
 
 #define MAX_ASYNC_WRITE_RQS	8
 
@@ -347,21 +347,22 @@ static struct request *ssg_dispatch_request(struct blk_mq_hw_ctx *hctx)
 	return rq;
 }
 
-static void ssg_completed_request(struct request *rq)
+static void ssg_completed_request(struct request *rq, u64 now)
 {
 	struct ssg_data *ssg = rq->q->elevator->elevator_data;
 	struct ssg_request_info *rqi;
-	u64 now = ktime_get_ns();
 
 	rqi = ssg_rq_info(ssg, rq);
-	if (likely(rqi && rqi->sector == blk_rq_pos(rq)))
+	if (likely(rqi && rqi->sector == blk_rq_pos(rq))) {
 		ssg_stat_account_io_done(ssg, rq, rqi->data_size, now);
+		blk_sec_stat_account_io_complete(rq, rqi->data_size, rqi->pio);
+	}
 }
 
 static void ssg_set_shallow_depth(struct ssg_data *ssg, struct blk_mq_tags *tags)
 {
-	unsigned int depth = tags->bitmap_tags.sb.depth;
-	unsigned int map_nr = tags->bitmap_tags.sb.map_nr;
+	unsigned int depth = tags->bitmap_tags->sb.depth;
+	unsigned int map_nr = tags->bitmap_tags->sb.map_nr;
 
 	ssg->max_async_write_rqs =
 		max_t(int, depth * max_async_write_ratio / 100U, 1);
@@ -381,7 +382,7 @@ static void ssg_depth_updated(struct blk_mq_hw_ctx *hctx)
 	struct request_queue *q = hctx->queue;
 	struct ssg_data *ssg = q->elevator->elevator_data;
 	struct blk_mq_tags *tags = hctx->sched_tags;
-	unsigned int depth = tags->bitmap_tags.sb.depth;
+	unsigned int depth = tags->bitmap_tags->sb.depth;
 
 	ssg->congestion_threshold_rqs = depth * congestion_threshold / 100U;
 
@@ -389,7 +390,7 @@ static void ssg_depth_updated(struct blk_mq_hw_ctx *hctx)
 	init_ssg_rq_info(ssg, depth);
 
 	ssg_set_shallow_depth(ssg, tags);
-	sbitmap_queue_min_shallow_depth(&tags->bitmap_tags,
+	sbitmap_queue_min_shallow_depth(tags->bitmap_tags,
 			ssg->async_write_shallow_depth);
 
 	ssg_blkcg_depth_updated(hctx);
@@ -457,7 +458,7 @@ static int ssg_init_hctx(struct blk_mq_hw_ctx *hctx, unsigned int hctx_idx)
 	struct blk_mq_tags *tags = hctx->sched_tags;
 
 	ssg_set_shallow_depth(ssg, tags);
-	sbitmap_queue_min_shallow_depth(&tags->bitmap_tags,
+	sbitmap_queue_min_shallow_depth(tags->bitmap_tags,
 			ssg->async_write_shallow_depth);
 
 	return 0;
@@ -471,6 +472,7 @@ static void ssg_exit_queue(struct elevator_queue *e)
 
 	ssg_stat_exit(ssg);
 	ssg_wb_exit(ssg);
+	blk_sec_stat_account_exit(e);
 	blk_stat_disable_accounting(ssg->queue);
 
 	kfree(ssg->rq_info);
@@ -528,6 +530,7 @@ static int ssg_init_queue(struct request_queue *q, struct elevator_type *e)
 
 	ssg_stat_init(ssg);
 	blk_stat_enable_accounting(q);
+	blk_sec_stat_account_init(q);
 	ssg_wb_init(ssg);
 
 	return 0;
@@ -554,7 +557,8 @@ static int ssg_request_merge(struct request_queue *q, struct request **rq,
 	return ELEVATOR_NO_MERGE;
 }
 
-static bool ssg_bio_merge(struct blk_mq_hw_ctx *hctx, struct bio *bio)
+static bool ssg_bio_merge(struct blk_mq_hw_ctx *hctx, struct bio *bio,
+		unsigned int nr_segs)
 {
 	struct request_queue *q = hctx->queue;
 	struct ssg_data *ssg = q->elevator->elevator_data;
@@ -562,7 +566,7 @@ static bool ssg_bio_merge(struct blk_mq_hw_ctx *hctx, struct bio *bio)
 	bool ret;
 
 	spin_lock(&ssg->lock);
-	ret = blk_mq_sched_try_merge(q, bio, &free);
+	ret = blk_mq_sched_try_merge(q, bio, nr_segs, &free);
 	spin_unlock(&ssg->lock);
 
 	if (free)
@@ -580,11 +584,14 @@ static void ssg_insert_request(struct blk_mq_hw_ctx *hctx, struct request *rq,
 	struct request_queue *q = hctx->queue;
 	struct ssg_data *ssg = q->elevator->elevator_data;
 	const int rq_type = ssg_rq_type(ssg, rq);
+	LIST_HEAD(free);
 
-	if (blk_mq_sched_try_insert_merge(q, rq))
+	if (blk_mq_sched_try_insert_merge(q, rq, &free)) {
+		blk_mq_free_requests(&free);
 		return;
+	}
 
-	blk_mq_sched_request_inserted(rq);
+	trace_block_rq_insert(rq);
 
 	if (at_head || blk_rq_is_passthrough(rq)) {
 		if (at_head)
@@ -629,7 +636,7 @@ static void ssg_insert_requests(struct blk_mq_hw_ctx *hctx,
  * Nothing to do here. This is defined only to ensure that .finish_request
  * method is called upon request completion.
  */
-static void ssg_prepare_request(struct request *rq, struct bio *bio)
+static void ssg_prepare_request(struct request *rq)
 {
 	struct ssg_data *ssg = rq->q->elevator->elevator_data;
 	struct ssg_request_info *rqi;
@@ -648,6 +655,8 @@ static void ssg_prepare_request(struct request *rq, struct bio *bio)
 		if (ssg_blkcg_check_boost(rqi->blkg))
 			rqi->rq_type = BOOST;
 		rcu_read_unlock();
+
+		blk_sec_stat_account_io_prepare(rq, &rqi->pio);
 	}
 
 	if (ssg_op_is_async_write(rq->cmd_flags))
@@ -671,6 +680,8 @@ static void ssg_finish_request(struct request *rq)
 		rqi->rq_type = RQ_TYPE_UNKNOWN;
 		ssg_blkcg_dec_rq(rqi->blkg);
 		rqi->blkg = NULL;
+
+		blk_sec_stat_account_io_finish(rq, &rqi->pio);
 	}
 
 	if (ssg_op_is_async_write(rq->cmd_flags))
@@ -785,7 +796,7 @@ static struct elv_fs_entry ssg_attrs[] = {
 };
 
 static struct elevator_type ssg_iosched = {
-	.ops.mq = {
+	.ops = {
 		.insert_requests = ssg_insert_requests,
 		.dispatch_request = ssg_dispatch_request,
 		.completed_request = ssg_completed_request,
@@ -805,7 +816,6 @@ static struct elevator_type ssg_iosched = {
 		.exit_sched = ssg_exit_queue,
 	},
 
-	.uses_mq = true,
 	.elevator_attrs = ssg_attrs,
 	.elevator_name = "ssg",
 	.elevator_owner = THIS_MODULE,

@@ -5,22 +5,6 @@
 #include "objsec.h"
 #include "blk.h"
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5,11,0)
-static __maybe_unused inline int lookup_bdev_compat(char *path, dev_t *out) {
-    struct block_device *bdev;
-
-    if (!path || !out) {
-        return 1;
-    }
-
-    bdev = lookup_bdev(path);
-	if (IS_ERR(bdev))
-		return 1;
-	*out = bdev->bd_dev;
-	bdput(bdev);
-	return 0;
-}
-#else
 static __maybe_unused inline int lookup_bdev_compat(char *path, dev_t *out) {
     dev_t dev;
 	int ret;
@@ -35,7 +19,6 @@ static __maybe_unused inline int lookup_bdev_compat(char *path, dev_t *out) {
 	*out = dev;
 	return 0;
 }
-#endif
 
 // https://github.com/torvalds/linux/commit/22ae8ce8b89241c94ac00c237752c0ffa37ba5ae
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5,11,0) 

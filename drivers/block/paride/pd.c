@@ -747,7 +747,7 @@ static int pd_special_command(struct pd_unit *disk,
 		return PTR_ERR(rq);
 
 	rq->special = func;
-	blk_execute_rq(disk->gd->queue, disk->gd, rq, 0);
+	blk_execute_rq(disk->gd, rq, 0);
 	blk_put_request(rq);
 	return 0;
 }

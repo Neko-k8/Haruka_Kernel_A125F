@@ -759,7 +759,7 @@ static void issue(struct thin_c *tc, struct bio *bio)
 	unsigned long flags;
 
 	if (!bio_triggers_commit(tc, bio)) {
-		generic_make_request(bio);
+		submit_bio_noacct(bio);
 		return;
 	}
 
@@ -2394,7 +2394,7 @@ static void process_deferred_bios(struct pool *pool)
 		bio_endio(bio);
 
 	while ((bio = bio_list_pop(&bios)))
-		generic_make_request(bio);
+		submit_bio_noacct(bio);
 }
 
 static void do_worker(struct work_struct *ws)

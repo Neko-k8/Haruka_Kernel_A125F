@@ -155,11 +155,11 @@ static void ssg_all_tag_iter(struct blk_mq_tags *tags, ssg_tag_iter_fn *fn, stru
 
 	if (tags->nr_reserved_tags) {
 		iter_data->reserved = true;
-		sbitmap_for_each_set(&tags->breserved_tags.sb, fn, iter_data);
+		sbitmap_for_each_set(&tags->breserved_tags->sb, fn, iter_data);
 	}
 
 	iter_data->reserved = false;
-	sbitmap_for_each_set(&tags->bitmap_tags.sb, fn, iter_data);
+	sbitmap_for_each_set(&tags->bitmap_tags->sb, fn, iter_data);
 }
 
 static bool ssg_count_inflight(struct sbitmap *bitmap, unsigned int bitnr, void *data)

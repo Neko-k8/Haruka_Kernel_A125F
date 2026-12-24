@@ -46,6 +46,12 @@ enum {
  * Fallback BE priority
  */
 #define IOPRIO_NORM	(4)
+#define IOPRIO_BE_NORM	IOPRIO_NORM
+
+/*
+ * Default IO priority.
+ */
+#define IOPRIO_DEFAULT	IOPRIO_PRIO_VALUE(IOPRIO_CLASS_NONE, 0)
 
 /*
  * if process has set io priority explicitly, use that. if not, convert
@@ -68,6 +74,19 @@ static inline int task_nice_ioclass(struct task_struct *task)
 		return IOPRIO_CLASS_RT;
 	else
 		return IOPRIO_CLASS_BE;
+}
+
+/*
+ * If the calling process has set an I/O priority, use that. Otherwise, return
+ * the default I/O priority.
+ */
+static inline int get_current_ioprio(void)
+{
+	struct io_context *ioc = current->io_context;
+
+	if (ioc)
+		return ioc->ioprio;
+	return IOPRIO_DEFAULT;
 }
 
 /*

@@ -18,6 +18,11 @@
 
 struct pagevec;
 
+static inline bool mapping_empty(struct address_space *mapping)
+{
+	return radix_tree_empty(&mapping->i_pages);
+}
+
 /*
  * Bits in mapping->flags.
  */

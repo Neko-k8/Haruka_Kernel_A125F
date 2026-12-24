@@ -488,7 +488,7 @@ static void _set_error_resid(struct osd_request *or, struct request *req,
 
 int osd_execute_request(struct osd_request *or)
 {
-	blk_execute_rq(or->request->q, NULL, or->request, 0);
+	blk_execute_rq(NULL, or->request, 0);
 
 	if (scsi_req(or->request)->result) {
 		_set_error_resid(or, or->request, BLK_STS_IOERR);
@@ -506,11 +506,11 @@ static void osd_request_async_done(struct request *req, blk_status_t error)
 
 	_set_error_resid(or, req, error);
 	if (req->next_rq) {
-		__blk_put_request(req->q, req->next_rq);
+		blk_put_request(req->next_rq);
 		req->next_rq = NULL;
 	}
 
-	__blk_put_request(req->q, req);
+	blk_put_request(req);
 	or->request = NULL;
 	or->in.req = NULL;
 	or->out.req = NULL;
@@ -528,7 +528,7 @@ int osd_execute_request_async(struct osd_request *or,
 	or->async_private = private;
 	or->async_done = done;
 
-	blk_execute_rq_nowait(or->request->q, NULL, or->request, 0,
+	blk_execute_rq_nowait(NULL, or->request, 0,
 			      osd_request_async_done);
 	return 0;
 }
@@ -1569,7 +1569,7 @@ static struct request *_make_request(struct request_queue *q, bool has_write,
 	struct bio *bio = oii->bio;
 	int ret;
 
-	req = blk_get_request(q, has_write ? REQ_OP_SCSI_OUT : REQ_OP_SCSI_IN,
+	req = blk_get_request(q, has_write ? REQ_OP_DRV_OUT : REQ_OP_DRV_IN,
 			0);
 	if (IS_ERR(req))
 		return req;

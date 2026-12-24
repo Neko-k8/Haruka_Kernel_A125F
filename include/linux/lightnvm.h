@@ -498,7 +498,7 @@ struct nvm_tgt_type {
 	unsigned int version[3];
 
 	/* target entry points */
-	nvm_tgt_make_rq_fn *make_rq;
+	const struct block_device_operations *bops;
 	nvm_tgt_capacity_fn *capacity;
 
 	/* module-specific init/teardown */

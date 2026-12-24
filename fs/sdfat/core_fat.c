@@ -1359,20 +1359,15 @@ s32 mount_fat16(struct super_block *sb, pbr_t *p_pbr)
 	return 0;
 } /* end of mount_fat16 */
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
 static u8 bdev_get_partno(struct block_device *bdev)
 {
 	return bdev->bd_partno;
 }
-#else
+
+#ifndef bdev_whole
 static struct block_device *bdev_whole(struct block_device *bdev)
 {
 	return bdev->bd_contains;
-}
-
-static u8 bdev_get_partno(struct block_device *bdev)
-{
-	return bdev->bd_part->partno;
 }
 #endif
 

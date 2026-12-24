@@ -6,6 +6,7 @@
  *		 and date_dos2unix for date==0 by Igor Zhbanov(bsg@uniyar.ac.ru)
  */
 
+#include <linux/blk_types.h>
 #include "fat.h"
 
 #ifdef CONFIG_FAT_UEVENT

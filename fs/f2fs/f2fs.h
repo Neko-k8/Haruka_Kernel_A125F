@@ -22,6 +22,7 @@
 #include <linux/bio.h>
 #include <linux/blkdev.h>
 #include <linux/quotaops.h>
+#include <linux/part_stat.h>
 #include <crypto/hash.h>
 #include <linux/ctype.h>
 #include "../mount.h"
@@ -958,7 +959,7 @@ static inline void print_block_data(struct super_block *sb, sector_t blocknr,
 
 	printk(KERN_ERR "As F2FS-fs error, printing data in hex\n");
 	printk(KERN_ERR " [partition info] s_id : %s, start sector# : %lu\n"
-			, sb->s_id, sb->s_bdev->bd_part->start_sect);
+			, sb->s_id, (unsigned long)get_start_sect(sb->s_bdev));
 	printk(KERN_ERR " dump block# : %lu, start offset(byte) : %d\n"
 			, blocknr, start);
 	printk(KERN_ERR " length(byte) : %d, data_to_dump 0x%p\n"
@@ -1912,7 +1913,7 @@ static inline bool f2fs_is_multi_device(struct f2fs_sb_info *sbi)
  * and the return value is in kbytes. s is of struct f2fs_sb_info.
  */
 #define BD_PART_WRITTEN(s)						 \
-(((u64)part_stat_read((s)->sb->s_bdev->bd_part, sectors[STAT_WRITE]) -   \
+(((u64)part_stat_read((s)->sb->s_bdev, sectors[STAT_WRITE]) -   \
 		(s)->sectors_written_start) >> 1)
 
 static inline void f2fs_update_time(struct f2fs_sb_info *sbi, int type)

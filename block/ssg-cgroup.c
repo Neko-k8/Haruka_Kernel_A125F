@@ -52,10 +52,6 @@ static struct blkcg_policy_data *ssg_blkcg_cpd_alloc(gfp_t gfp)
 	return &ssg_blkcg->cpd;
 }
 
-static void ssg_blkcg_cpd_init(struct blkcg_policy_data *cpd)
-{
-}
-
 static void ssg_blkcg_cpd_free(struct blkcg_policy_data *cpd)
 {
 	struct ssg_blkcg *ssg_blkcg = CPD_TO_SSG_BLKCG(cpd);
@@ -76,8 +72,8 @@ static void ssg_blkg_set_shallow_depth(struct blkcg_gq *blkg,
 	if (!tags)
 		return;
 
-	depth = tags->bitmap_tags.sb.depth;
-	map_nr = tags->bitmap_tags.sb.map_nr;
+	depth = tags->bitmap_tags->sb.depth;
+	map_nr = tags->bitmap_tags->sb.map_nr;
 	if (depth < MIN_SCHED_TAGS)
 		return;
 
@@ -97,11 +93,12 @@ static void ssg_blkg_set_shallow_depth(struct blkcg_gq *blkg,
 	spin_unlock(&ssg_blkcg->lock);
 }
 
-static struct blkg_policy_data *ssg_blkcg_pd_alloc(gfp_t gfp, int node)
+static struct blkg_policy_data *ssg_blkcg_pd_alloc(gfp_t gfp,
+		struct request_queue *q, struct blkcg *blkcg)
 {
 	struct ssg_blkg *ssg_blkg;
 
-	ssg_blkg = kzalloc_node(sizeof(struct ssg_blkg), gfp, node);
+	ssg_blkg = kzalloc_node(sizeof(struct ssg_blkg), gfp, q->node);
 	if (ZERO_OR_NULL_PTR(ssg_blkg))
 		return NULL;
 
@@ -321,7 +318,6 @@ static struct blkcg_policy ssg_blkcg_policy = {
 	.legacy_cftypes = ssg_blkg_files,
 
 	.cpd_alloc_fn = ssg_blkcg_cpd_alloc,
-	.cpd_init_fn = ssg_blkcg_cpd_init,
 	.cpd_free_fn = ssg_blkcg_cpd_free,
 
 	.pd_alloc_fn = ssg_blkcg_pd_alloc,

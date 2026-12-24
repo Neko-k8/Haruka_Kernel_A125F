@@ -62,7 +62,7 @@ static int bio_crypt_check_alignment(struct bio *bio)
  *
  * When the crypto API fallback is used for encryption, blk-crypto may choose to
  * split the bio into 2 - the first one that will continue to be processed and
- * the second one that will be resubmitted via generic_make_request.
+ * the second one that will be resubmitted via submit_bio_noacct.
  * A bounce bio will be allocated to encrypt the contents of the aforementioned
  * "first one", and *bio_ptr will be updated to this bounce bio.
  *
@@ -95,7 +95,7 @@ int blk_crypto_submit_bio(struct bio **bio_ptr)
 		goto out;
 	}
 
-	q = bio->bi_disk->queue;
+	q = bio->bi_bdev->bd_disk->queue;
 
 	if (bc->bc_ksm) {
 		/* Key already programmed into device? */
@@ -117,7 +117,7 @@ int blk_crypto_submit_bio(struct bio **bio_ptr)
 			return 0;
 
 		pr_warn_once("Failed to acquire keyslot for %s (err=%d).  Falling back to crypto API.\n",
-			     bio->bi_disk->disk_name, err);
+			     bio->bi_bdev->bd_disk->disk_name, err);
 	}
 
 	/* Fallback to crypto API */
@@ -216,7 +216,7 @@ int blk_crypto_init_key(struct blk_crypto_key *blk_key,
 			return -EINVAL;
 	}
 
-	if (dun_bytes <= 0 || dun_bytes > BLK_CRYPTO_MAX_IV_SIZE)
+	if (dun_bytes == 0 || dun_bytes > mode->ivsize)
 		return -EINVAL;
 
 	if (!is_power_of_2(data_unit_size))

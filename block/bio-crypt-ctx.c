@@ -62,7 +62,7 @@ void bio_crypt_free_ctx(struct bio *bio)
 	bio->bi_crypt_context = NULL;
 }
 
-void bio_crypt_clone(struct bio *dst, struct bio *src, gfp_t gfp_mask)
+int bio_crypt_clone(struct bio *dst, struct bio *src, gfp_t gfp_mask)
 {
 	const struct bio_crypt_ctx *src_bc = src->bi_crypt_context;
 
@@ -74,13 +74,16 @@ void bio_crypt_clone(struct bio *dst, struct bio *src, gfp_t gfp_mask)
 	 * copies of the bio must not have have a crypt context.
 	 */
 	if (!src_bc || bio_crypt_fallback_crypted(src_bc))
-		return;
+		return 0;
 
 	dst->bi_crypt_context = bio_crypt_alloc_ctx(gfp_mask);
+	if (!dst->bi_crypt_context)
+		return -ENOMEM;
 	*dst->bi_crypt_context = *src_bc;
 
 	if (src_bc->bc_keyslot >= 0)
 		keyslot_manager_get_slot(src_bc->bc_ksm, src_bc->bc_keyslot);
+	return 0;
 }
 EXPORT_SYMBOL_GPL(bio_crypt_clone);
 

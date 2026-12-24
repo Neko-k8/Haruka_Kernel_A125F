@@ -4,12 +4,14 @@
  */
 
 #include <linux/blkdev.h>
+#include <linux/backing-dev-defs.h>
 #include <linux/cred.h>
 #include <linux/eventpoll.h>
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/fs_stack.h>
 #include <linux/namei.h>
+#include <linux/pagemap.h>
 #include <linux/parser.h>
 #include <linux/poll.h>
 #include <linux/seq_file.h>

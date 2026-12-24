@@ -125,14 +125,33 @@ static inline bool bio_has_crypt_ctx(struct bio *bio)
 	return bio->bi_crypt_context;
 }
 
-void bio_crypt_clone(struct bio *dst, struct bio *src, gfp_t gfp_mask);
+/**
+ * bio_crypt_clone - clone bio encryption context
+ * @dst: destination bio
+ * @src: source bio
+ * @gfp_mask: memory allocation flags
+ *
+ * If @src has an encryption context, clone it to @dst.
+ *
+ * Return: 0 on success, -ENOMEM if out of memory.  -ENOMEM is only possible if
+ *	   @gfp_mask doesn't include %__GFP_DIRECT_RECLAIM.
+ */
+int bio_crypt_clone(struct bio *dst, struct bio *src, gfp_t gfp_mask);
 
 static inline void bio_crypt_set_ctx(struct bio *bio,
 				     const struct blk_crypto_key *key,
 				     u64 dun[BLK_CRYPTO_DUN_ARRAY_SIZE],
 				     gfp_t gfp_mask)
 {
-	struct bio_crypt_ctx *bc = bio_crypt_alloc_ctx(gfp_mask);
+	struct bio_crypt_ctx *bc;
+
+	/*
+	 * The caller must use a gfp_mask that contains __GFP_DIRECT_RECLAIM so
+	 * that the mempool_alloc() can't fail.
+	 */
+	WARN_ON_ONCE(!(gfp_mask & __GFP_DIRECT_RECLAIM));
+
+	bc = bio_crypt_alloc_ctx(gfp_mask);
 
 	bc->bc_key = key;
 	memcpy(bc->bc_dun, dun, sizeof(bc->bc_dun));
@@ -224,8 +243,11 @@ static inline bool bio_has_crypt_ctx(struct bio *bio)
 	return false;
 }
 
-static inline void bio_crypt_clone(struct bio *dst, struct bio *src,
-				   gfp_t gfp_mask) { }
+static inline int bio_crypt_clone(struct bio *dst, struct bio *src,
+				  gfp_t gfp_mask)
+{
+	return 0;
+}
 
 static inline void bio_crypt_free_ctx(struct bio *bio) { }
 

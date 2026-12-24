@@ -246,7 +246,7 @@ int fscrypt_derive_raw_secret(struct super_block *sb,
 {
 	struct request_queue *q;
 
-	q = sb->s_bdev->bd_queue;
+	q = sb->s_bdev->bd_disk->queue;
 	if (!q->ksm)
 		return -EOPNOTSUPP;
 
@@ -312,7 +312,7 @@ static void fscrypt_generate_iv_spec(union fscrypt_iv *iv, u64 lblk_num,
 
 	if (ci->ci_inode->i_sb->s_magic == F2FS_SUPER_MAGIC) {
 		bz_bits = blksize_bits(queue_physical_block_size(
-				ci->ci_inode->i_sb->s_bdev->bd_queue));
+				ci->ci_inode->i_sb->s_bdev->bd_disk->queue));
 
 		if (bz_bits < PAGE_SHIFT)
 			lblk_num = lblk_num << (PAGE_SHIFT - bz_bits);

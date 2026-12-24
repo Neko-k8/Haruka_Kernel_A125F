@@ -487,6 +487,11 @@ extern long hrtimer_nanosleep(const struct timespec64 *rqtp,
 
 extern void hrtimer_init_sleeper(struct hrtimer_sleeper *sl,
 				 struct task_struct *tsk);
+extern void hrtimer_init_sleeper_on_stack(struct hrtimer_sleeper *sl,
+					  clockid_t clock_id,
+					  enum hrtimer_mode mode);
+extern void hrtimer_sleeper_start_expires(struct hrtimer_sleeper *sl,
+					  enum hrtimer_mode mode);
 
 extern int schedule_hrtimeout_range(ktime_t *expires, u64 delta,
 						const enum hrtimer_mode mode);

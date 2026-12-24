@@ -171,6 +171,7 @@ struct scsi_device {
 				     * because we did a bus reset. */
 	unsigned use_10_for_rw:1; /* first try 10-byte read / write */
 	unsigned use_10_for_ms:1; /* first try 10-byte mode sense/select */
+	unsigned set_dbd_for_ms:1; /* Set "DBD" field in mode sense */
 	unsigned no_report_opcodes:1;	/* no REPORT SUPPORTED OPERATION CODES */
 	unsigned no_write_same:1;	/* no WRITE SAME command */
 	unsigned use_16_for_rw:1; /* Use read/write(16) over read/write(10) */
@@ -227,6 +228,9 @@ struct scsi_device {
 
 	struct scsi_device_handler *handler;
 	void			*handler_data;
+
+	size_t			dma_drain_len;
+	void			*dma_drain_buf;
 
 	unsigned char		access_state;
 	struct mutex		state_mutex;

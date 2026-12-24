@@ -93,9 +93,9 @@ void mmc_cqe_recovery_notifier(struct mmc_request *mrq)
 	struct mmc_queue *mq = q->queuedata;
 	unsigned long flags;
 
-	spin_lock_irqsave(q->queue_lock, flags);
+	spin_lock_irqsave(&q->queue_lock, flags);
 	__mmc_cqe_recovery_notifier(mq);
-	spin_unlock_irqrestore(q->queue_lock, flags);
+	spin_unlock_irqrestore(&q->queue_lock, flags);
 }
 
 static enum blk_eh_timer_return mmc_cqe_timed_out(struct request *req)
@@ -131,9 +131,9 @@ static enum blk_eh_timer_return mmc_mq_timed_out(struct request *req,
 	unsigned long flags;
 	bool ignore_tout;
 
-	spin_lock_irqsave(q->queue_lock, flags);
+	spin_lock_irqsave(&q->queue_lock, flags);
 	ignore_tout = mq->recovery_needed || !mq->use_cqe;
-	spin_unlock_irqrestore(q->queue_lock, flags);
+	spin_unlock_irqrestore(&q->queue_lock, flags);
 
 	return ignore_tout ? BLK_EH_RESET_TIMER : mmc_cqe_timed_out(req);
 }
@@ -155,9 +155,9 @@ static void mmc_mq_recovery_handler(struct work_struct *work)
 
 	mq->in_recovery = false;
 
-	spin_lock_irq(q->queue_lock);
+	spin_lock_irq(&q->queue_lock);
 	mq->recovery_needed = false;
-	spin_unlock_irq(q->queue_lock);
+	spin_unlock_irq(&q->queue_lock);
 
 	mmc_put_card(mq->card, &mq->ctx);
 
@@ -256,10 +256,10 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
 
 	issue_type = mmc_issue_type(mq, req);
 
-	spin_lock_irq(q->queue_lock);
+	spin_lock_irq(&q->queue_lock);
 
 	if (mq->recovery_needed || mq->busy) {
-		spin_unlock_irq(q->queue_lock);
+		spin_unlock_irq(&q->queue_lock);
 		return BLK_STS_RESOURCE;
 	}
 
@@ -267,7 +267,7 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
 	case MMC_ISSUE_DCMD:
 		if (mmc_cqe_dcmd_busy(mq)) {
 			mq->cqe_busy |= MMC_CQE_DCMD_BUSY;
-			spin_unlock_irq(q->queue_lock);
+			spin_unlock_irq(&q->queue_lock);
 			return BLK_STS_RESOURCE;
 		}
 		break;
@@ -292,7 +292,7 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
 	get_card = (mmc_tot_in_flight(mq) == 1);
 	cqe_retune_ok = (mmc_cqe_qcnt(mq) == 1);
 
-	spin_unlock_irq(q->queue_lock);
+	spin_unlock_irq(&q->queue_lock);
 
 	if (!(req->rq_flags & RQF_DONTPREP)) {
 		req_to_mmc_queue_req(req)->retries = 0;
@@ -326,12 +326,12 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
 	if (issued != MMC_REQ_STARTED) {
 		bool put_card = false;
 
-		spin_lock_irq(q->queue_lock);
+		spin_lock_irq(&q->queue_lock);
 		mq->in_flight[issue_type] -= 1;
 		if (mmc_tot_in_flight(mq) == 0)
 			put_card = true;
 		mq->busy = false;
-		spin_unlock_irq(q->queue_lock);
+		spin_unlock_irq(&q->queue_lock);
 		if (put_card)
 			mmc_put_card(card, &mq->ctx);
 	} else {
@@ -388,18 +388,6 @@ static void mmc_setup_queue(struct mmc_queue *mq, struct mmc_card *card)
 		mq->queue->nr_requests = BLKDEV_MAX_RQ / 8;
 		if (mq->queue->nr_requests < 32)
 			mq->queue->nr_requests = 32;
-#ifdef CONFIG_LARGE_DIRTY_BUFFER
-		/* apply more throttle on external sdcard */
-		mq->queue->backing_dev_info->capabilities |= BDI_CAP_STRICTLIMIT;
-		bdi_set_min_ratio(mq->queue->backing_dev_info, 30);
-		bdi_set_max_ratio(mq->queue->backing_dev_info, 60);
-#endif
-		pr_info("Parameters for external-sdcard: min/max_ratio: %u/%u "
-			"strictlimit: on nr_requests: %lu read_ahead_kb: %lu\n",
-			mq->queue->backing_dev_info->min_ratio,
-			mq->queue->backing_dev_info->max_ratio,
-			mq->queue->nr_requests,
-			mq->queue->backing_dev_info->ra_pages * 4);
 	}
 
 	mutex_init(&mq->complete_lock);
@@ -407,53 +395,46 @@ static void mmc_setup_queue(struct mmc_queue *mq, struct mmc_card *card)
 	init_waitqueue_head(&mq->wait);
 }
 
-static int mmc_mq_init_queue(struct mmc_queue *mq, int q_depth,
-			     const struct blk_mq_ops *mq_ops, spinlock_t *lock)
+static struct gendisk *mmc_mq_init_queue(struct mmc_queue *mq, int q_depth,
+					  const struct blk_mq_ops *mq_ops)
 {
+	struct gendisk *disk;
 	int ret;
 
 	memset(&mq->tag_set, 0, sizeof(mq->tag_set));
 	mq->tag_set.ops = mq_ops;
 	mq->tag_set.queue_depth = q_depth;
 	mq->tag_set.numa_node = NUMA_NO_NODE;
-	mq->tag_set.flags = BLK_MQ_F_SHOULD_MERGE | BLK_MQ_F_SG_MERGE |
-			    BLK_MQ_F_BLOCKING;
+	mq->tag_set.flags = BLK_MQ_F_SHOULD_MERGE | BLK_MQ_F_BLOCKING;
 	mq->tag_set.nr_hw_queues = 1;
 	mq->tag_set.cmd_size = sizeof(struct mmc_queue_req);
 	mq->tag_set.driver_data = mq;
 
 	ret = blk_mq_alloc_tag_set(&mq->tag_set);
 	if (ret)
-		return ret;
+		return ERR_PTR(ret);
 
-	mq->queue = blk_mq_init_queue(&mq->tag_set);
-	if (IS_ERR(mq->queue)) {
-		ret = PTR_ERR(mq->queue);
-		goto free_tag_set;
+	disk = blk_mq_alloc_disk(&mq->tag_set, mq);
+	if (IS_ERR(disk)) {
+		blk_mq_free_tag_set(&mq->tag_set);
+		return disk;
 	}
+	mq->queue = disk->queue;
 
-	mq->queue->queue_lock = lock;
-	mq->queue->queuedata = mq;
-
-	return 0;
-
-free_tag_set:
-	blk_mq_free_tag_set(&mq->tag_set);
-
-	return ret;
+	return disk;
 }
 
 /* Set queue depth to get a reasonable value for q->nr_requests */
 #define MMC_QUEUE_DEPTH 64
 
-static int mmc_mq_init(struct mmc_queue *mq, struct mmc_card *card,
-			 spinlock_t *lock)
+static struct gendisk *mmc_mq_init(struct mmc_queue *mq, struct mmc_card *card)
 {
 	struct mmc_host *host = card->host;
+	struct gendisk *disk;
 	int q_depth;
-	int ret = 0;
 
 #ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
+	int ret = 0;
 	int i;
 	struct mmc_blk_data *md = container_of(mq, struct mmc_blk_data, queue);
 #endif
@@ -488,7 +469,7 @@ static int mmc_mq_init(struct mmc_queue *mq, struct mmc_card *card,
 				kfree(mq->mqrq[i].sg);
 				mq->mqrq[i].sg = NULL;
 			}
-			return ret;
+			return ERR_PTR(ret);
 		}
 
 		host->cmdq_thread = kthread_run(mmc_run_queue_thread, host,
@@ -498,9 +479,9 @@ static int mmc_mq_init(struct mmc_queue *mq, struct mmc_card *card,
 	else
 		q_depth = MMC_QUEUE_DEPTH;
 
-	ret = mmc_mq_init_queue(mq, q_depth, &mmc_mq_ops, lock);
-	if (ret)
-		return ret;
+	disk = mmc_mq_init_queue(mq, q_depth, &mmc_mq_ops);
+	if (IS_ERR(disk))
+		return disk;
 
 	blk_queue_rq_timeout(mq->queue, 20 * HZ);
 
@@ -508,7 +489,7 @@ static int mmc_mq_init(struct mmc_queue *mq, struct mmc_card *card,
 	/* inline crypto */
 	mmc_crypto_setup_queue(host, mq->queue);
 
-	return 0;
+	return disk;
 }
 
 /**
@@ -520,8 +501,8 @@ static int mmc_mq_init(struct mmc_queue *mq, struct mmc_card *card,
  *
  * Initialise a MMC card request queue.
  */
-int mmc_init_queue(struct mmc_queue *mq, struct mmc_card *card,
-		   spinlock_t *lock, const char *subname)
+struct gendisk *mmc_init_queue(struct mmc_queue *mq, struct mmc_card *card,
+			       spinlock_t *lock, const char *subname)
 {
 	struct mmc_host *host = card->host;
 #ifdef CONFIG_MTK_EMMC_CQ_SUPPORT
@@ -536,10 +517,10 @@ int mmc_init_queue(struct mmc_queue *mq, struct mmc_card *card,
 	/* inline crypto */
 	err = mmc_init_crypto(card->host);
 	if (err)
-		return err;
+		return ERR_PTR(err);
 #endif
 
-	return mmc_mq_init(mq, card, lock);
+	return mmc_mq_init(mq, card);
 }
 
 void mmc_queue_suspend(struct mmc_queue *mq)
@@ -565,8 +546,10 @@ void mmc_cleanup_queue(struct mmc_queue *mq)
 
 #ifdef CONFIG_LARGE_DIRTY_BUFFER
 	/* Restore bdi min/max ratio before device removal */
-	bdi_set_min_ratio(q->backing_dev_info, 0);
-	bdi_set_max_ratio(q->backing_dev_info, 100);
+	if (q->disk) {
+		bdi_set_min_ratio(q->disk->bdi, 0);
+		bdi_set_max_ratio(q->disk->bdi, 100);
+	}
 #endif
 
 	/*
@@ -576,7 +559,8 @@ void mmc_cleanup_queue(struct mmc_queue *mq)
 	if (blk_queue_quiesced(q))
 		blk_mq_unquiesce_queue(q);
 
-	blk_cleanup_queue(q);
+	if (likely(!blk_queue_dead(q)))
+		blk_cleanup_queue(q);
 	blk_mq_free_tag_set(&mq->tag_set);
 
 	/*
