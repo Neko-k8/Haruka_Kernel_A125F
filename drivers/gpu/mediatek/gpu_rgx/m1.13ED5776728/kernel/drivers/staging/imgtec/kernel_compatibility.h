@@ -469,7 +469,7 @@ __pvr_access_ok_compat(int type, const void __user * addr, unsigned long size)
 static inline void pvr_vm_flags_clear(struct vm_area_struct *vma,
 				vm_flags_t flags)
 {
-	vma->vm_flags &= ~flags;
+	vm_flags_clear(vma, flags);
 }
 #else
 #define pvr_vm_flags_clear vm_flags_clear

@@ -2714,9 +2714,9 @@ void task_numa_work(struct callback_head *work)
 	if (!vma) {
 		reset_ptenuma_scan(p);
 		start = 0;
-		vma = mm->mmap;
+		vma = find_vma(mm, 0);
 	}
-	for (; vma; vma = vma->vm_next) {
+	for (; vma; vma = find_vma(mm, vma->vm_end)) {
 		if (!vma_migratable(vma) || !vma_policy_mof(vma) ||
 			is_vm_hugetlb_page(vma) || (vma->vm_flags & VM_MIXEDMAP)) {
 			continue;

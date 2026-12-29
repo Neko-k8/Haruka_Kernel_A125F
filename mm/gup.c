@@ -4,8 +4,6 @@
 #include <linux/spinlock.h>
 
 #include <linux/mm.h>
-#include <linux/mm_inline.h>
-#include <linux/migrate.h>
 #include <linux/memremap.h>
 #include <linux/pagemap.h>
 #include <linux/rmap.h>
@@ -26,96 +24,6 @@ struct follow_page_context {
 	struct dev_pagemap *pgmap;
 	unsigned int page_mask;
 };
-
-
-#ifdef CONFIG_CMA
-static struct page *__alloc_nonmovable_userpage(struct page *page,
-				unsigned long private)
-{
-	return alloc_page(GFP_HIGHUSER);
-}
-
-static bool __maybe_unused __need_migrate_cma_page(struct page *page,
-				struct vm_area_struct *vma,
-				unsigned long start, unsigned int flags)
-{
-	struct zone *zone = page_zone(page);
-
-	if (!(flags & FOLL_GET))
-		return false;
-
-	if (!(flags & FOLL_CMA))
-		return false;
-
-	if (zone_idx(zone) == ZONE_MOVABLE)
-		return true;
-
-	if (get_pageblock_migratetype(page) != MIGRATE_CMA)
-		return false;
-
-	if ((vma->vm_flags & VM_STACK_INCOMPLETE_SETUP) ==
-					VM_STACK_INCOMPLETE_SETUP)
-		return false;
-
-	migrate_prep_local();
-
-	if (!PageLRU(page))
-		return false;
-
-	return true;
-}
-
-static int __maybe_unused __migrate_cma_pinpage(struct page *page,
-					     struct vm_area_struct *vma)
-{
-	struct zone *zone = page_zone(page);
-	struct list_head migratepages;
-	struct lruvec *lruvec;
-	int tries = 0;
-	int ret = 0;
-
-	INIT_LIST_HEAD(&migratepages);
-
-	if (__isolate_lru_page(page, 0) != 0) {
-		dump_page(page, "failed to isolate lru page");
-		return -EFAULT;
-	} else {
-		spin_lock_irq(zone_lru_lock(zone));
-		lruvec = mem_cgroup_page_lruvec(page, zone->zone_pgdat);
-		del_page_from_lru_list(page, lruvec, page_lru(page));
-		spin_unlock_irq(zone_lru_lock(zone));
-	}
-
-	list_add(&page->lru, &migratepages);
-	inc_zone_page_state(page, NR_ISOLATED_ANON + page_is_file_cache(page));
-
-	while (!list_empty(&migratepages) && tries++ < 5) {
-		ret = migrate_pages(&migratepages, __alloc_nonmovable_userpage,
-					NULL, 0, MIGRATE_SYNC, MR_CONTIG_RANGE);
-	}
-
-	if (ret < 0) {
-		putback_movable_pages(&migratepages);
-		pr_err("%s: migration failed %p[%#lx]\n", __func__,
-					page, page_to_pfn(page));
-		return -EFAULT;
-	}
-
-	return 0;
-}
-#else
-static bool __maybe_unused __need_migrate_cma_page(struct page *page,
-				struct vm_area_struct *vma,
-				unsigned long start, unsigned int flags)
-{
-	return false;
-}
-static int __maybe_unused __migrate_cma_pinpage(struct page *page,
-					     struct vm_area_struct *vma)
-{
-	return 0;
-}
-#endif
 
 static struct page *no_page_table(struct vm_area_struct *vma,
 		unsigned int flags)
@@ -818,7 +726,7 @@ static long __get_user_pages(struct task_struct *tsk, struct mm_struct *mm,
 
 		/* first iteration or cross vma bound */
 		if (!vma || start >= vma->vm_end) {
-			vma = find_extend_vma(mm, start);
+			vma = vma_lookup(mm, start);
 			if (!vma && in_gate_area(mm, start)) {
 				int ret;
 				ret = get_gate_page(mm, start & PAGE_MASK,
@@ -986,8 +894,8 @@ int fixup_user_fault(struct task_struct *tsk, struct mm_struct *mm,
 		fault_flags |= FAULT_FLAG_ALLOW_RETRY | FAULT_FLAG_KILLABLE;
 
 retry:
-	vma = find_extend_vma(mm, address);
-	if (!vma || address < vma->vm_start)
+	vma = vma_lookup(mm, address);
+	if (!vma)
 		return -EFAULT;
 
 	if (!vma_permits_fault(vma, fault_flags))
@@ -1065,10 +973,6 @@ static __always_inline long __get_user_pages_locked(struct task_struct *tsk,
 			BUG_ON(ret >= nr_pages);
 		}
 
-		if (!pages)
-			/* If it's a prefault don't insist harder */
-			return ret;
-
 		if (ret > 0) {
 			nr_pages -= ret;
 			pages_done += ret;
@@ -1084,8 +988,12 @@ static __always_inline long __get_user_pages_locked(struct task_struct *tsk,
 				pages_done = ret;
 			break;
 		}
-		/* VM_FAULT_RETRY triggered, so seek to the faulting offset */
-		pages += ret;
+		/*
+		 * VM_FAULT_RETRY triggered, so seek to the faulting offset.
+		 * For the prefault case (!pages) we only update counts.
+		 */
+		if (likely(pages))
+			pages += ret;
 		start += ret << PAGE_SHIFT;
 		lock_dropped = true;
 
@@ -1130,7 +1038,8 @@ retry:
 		pages_done++;
 		if (!nr_pages)
 			break;
-		pages++;
+		if (likely(pages))
+			pages++;
 		start += PAGE_SIZE;
 	}
 	if (lock_dropped && *locked) {
@@ -1439,7 +1348,7 @@ int __mm_populate(unsigned long start, unsigned long len, int ignore_errors)
 			mmap_read_lock(mm);
 			vma = find_vma(mm, nstart);
 		} else if (nstart >= vma->vm_end)
-			vma = vma->vm_next;
+			vma = find_vma(mm, vma->vm_end);
 		if (!vma || vma->vm_start >= end)
 			break;
 		/*

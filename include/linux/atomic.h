@@ -468,6 +468,17 @@
 #endif
 #endif /* atomic_cmpxchg_relaxed */
 
+#ifndef try_cmpxchg
+#define try_cmpxchg(_ptr, _oldp, _new)					\
+({									\
+	typeof(*(_ptr)) *___op = (_oldp), ___o = *___op, ___r;		\
+	___r = cmpxchg((_ptr), ___o, (_new));				\
+	if (unlikely(___r != ___o))					\
+		*___op = ___r;						\
+	likely(___r == ___o);						\
+})
+#endif /* try_cmpxchg */
+
 #ifndef atomic_try_cmpxchg
 
 #define __atomic_try_cmpxchg(type, _p, _po, _n)				\

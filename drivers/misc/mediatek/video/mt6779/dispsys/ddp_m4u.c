@@ -330,7 +330,7 @@ int disp_aosp_mmap(struct vm_area_struct *vma, unsigned long va,
 	unsigned long mva, unsigned int size)
 {
 	int ret = -1;
-	vma->vm_flags &= ~VM_PFNMAP;
+	vm_flags_clear(vma, VM_PFNMAP);
 	vma->vm_pgoff = 0;
 
 	ret = dma_mmap_attrs(ddp_m4u_dev, vma, va, mva,

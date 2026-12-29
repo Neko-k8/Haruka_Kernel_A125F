@@ -152,7 +152,7 @@ int usip_mmap_data(struct usip_info *usip, struct vm_area_struct *area)
 
 	pfn = usip->addr_phy >> PAGE_SHIFT;
 	/* ensure that memory does not get swapped to disk */
-	area->vm_flags |= VM_IO;
+	vm_flags_set(area, VM_IO);
 	/* ensure non-cacheable */
 	area->vm_page_prot = pgprot_noncached(area->vm_page_prot);
 	ret = remap_pfn_range(area, area->vm_start,

@@ -85,7 +85,7 @@ static int clNR_status_mmap(struct file *file, struct vm_area_struct *vma)
 {
 	clNR_dprintk("%s %d\n", __func__, __LINE__);
 	vma->vm_ops = &clNR_mmap_vm_ops;
-	vma->vm_flags |= VM_IO;
+	vm_flags_set(vma, VM_IO);
 	/* assign the file private data to the vm private data */
 	vma->vm_private_data = clNR_mmap;
 	clNR_dprintk("%s %d\n", __func__, __LINE__);

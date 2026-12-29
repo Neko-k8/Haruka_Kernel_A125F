@@ -516,6 +516,7 @@ static DEFINE_SPINLOCK(oom_reaper_lock);
 bool __oom_reap_task_mm(struct mm_struct *mm)
 {
 	struct vm_area_struct *vma;
+	struct vma_iterator vmi;
 	bool ret = true;
 
 	/*
@@ -526,8 +527,9 @@ bool __oom_reap_task_mm(struct mm_struct *mm)
 	 */
 	set_bit(MMF_UNSTABLE, &mm->flags);
 
-	for (vma = mm->mmap ; vma; vma = vma->vm_next) {
-		if (!can_madv_dontneed_vma(vma))
+	vma_iter_init(&vmi, mm, 0);
+	for_each_vma(vmi, vma) {
+		if (!can_madv_lru_vma(vma))
 			continue;
 
 		/*

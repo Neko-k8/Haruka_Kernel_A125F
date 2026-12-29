@@ -2249,7 +2249,7 @@ static int shmem_mmap(struct file *file, struct vm_area_struct *vma)
 		 * read-only mapping, take care to not allow mprotect to revert
 		 * protections.
 		 */
-		vma->vm_flags &= ~(VM_MAYWRITE);
+		vm_flags_clear(vma, VM_MAYWRITE);
 	}
 
 	file_accessed(file);
@@ -2422,7 +2422,7 @@ int shmem_mfill_atomic_pte(struct mm_struct *dst_mm,
 	mem_cgroup_commit_charge(page, memcg, false, false);
 
 	ret = mfill_atomic_install_pte(dst_mm, dst_pmd, dst_vma, dst_addr,
-				       page, true);
+				       page, true, NULL);
 	if (ret)
 		goto out_delete_from_cache;
 

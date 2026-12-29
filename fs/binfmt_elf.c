@@ -1640,7 +1640,7 @@ static int fill_files_note(struct memelfnote *note)
 	name_base = name_curpos = ((char *)data) + names_ofs;
 	remaining = size - names_ofs;
 	count = 0;
-	for (vma = current->mm->mmap; vma != NULL; vma = vma->vm_next) {
+	for (vma = find_vma(current->mm, 0); vma; vma = find_vma(current->mm, vma->vm_end)) {
 		struct file *file;
 		const char *filename;
 
@@ -2175,7 +2175,7 @@ static void free_note_info(struct elf_note_info *info)
 static struct vm_area_struct *first_vma(struct task_struct *tsk,
 					struct vm_area_struct *gate_vma)
 {
-	struct vm_area_struct *ret = tsk->mm->mmap;
+	struct vm_area_struct *ret = find_vma(tsk->mm, 0);
 
 	if (ret)
 		return ret;
@@ -2190,11 +2190,11 @@ static struct vm_area_struct *next_vma(struct vm_area_struct *this_vma,
 {
 	struct vm_area_struct *ret;
 
-	ret = this_vma->vm_next;
-	if (ret)
-		return ret;
 	if (this_vma == gate_vma)
 		return NULL;
+	ret = find_vma(this_vma->vm_mm, this_vma->vm_end);
+	if (ret)
+		return ret;
 	return gate_vma;
 }
 

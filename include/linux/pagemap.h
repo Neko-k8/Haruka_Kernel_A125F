@@ -509,8 +509,7 @@ static inline pgoff_t linear_page_index(struct vm_area_struct *vma,
 
 extern void __sched __lock_page(struct page *page);
 extern int __sched __lock_page_killable(struct page *page);
-extern int __sched __lock_page_or_retry(struct page *page, struct mm_struct *mm,
-				unsigned int flags);
+extern int __sched __lock_page_or_retry(struct page *page, struct vm_fault *vmf);
 extern void unlock_page(struct page *page);
 
 static inline int trylock_page(struct page *page)
@@ -546,15 +545,14 @@ static inline __sched int lock_page_killable(struct page *page)
  * lock_page_or_retry - Lock the page, unless this would block and the
  * caller indicated that it can handle a retry.
  *
- * Return value and mmap_sem implications depend on flags; see
+ * Return value and mmap_lock/per-VMA lock implications depend on flags; see
  * __lock_page_or_retry().
  */
 static inline __sched int lock_page_or_retry(struct page *page,
-					     struct mm_struct *mm,
-					     unsigned int flags)
+					     struct vm_fault *vmf)
 {
 	might_sleep();
-	return trylock_page(page) || __lock_page_or_retry(page, mm, flags);
+	return trylock_page(page) || __lock_page_or_retry(page, vmf);
 }
 
 /*
@@ -583,6 +581,8 @@ static inline __sched int wait_on_page_locked_killable(struct page *page)
 		return 0;
 	return wait_on_page_bit_killable(compound_head(page), PG_locked);
 }
+
+extern void put_and_wait_on_page_locked(struct page *page);
 
 /* 
  * Wait for a page to complete writeback
