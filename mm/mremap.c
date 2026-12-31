@@ -583,6 +583,7 @@ static unsigned long move_vma(struct vm_area_struct *vma,
 		/* We always clear VM_LOCKED[ONFAULT] on the old vma */
 		vm_flags_clear(vma, VM_LOCKED_MASK);
 
+#ifndef CONFIG_SPECULATIVE_PAGE_FAULT
 		/*
 		 * anon_vma links of the old vma is no longer needed after its page
 		 * table has been moved.
@@ -600,6 +601,7 @@ static unsigned long move_vma(struct vm_area_struct *vma,
 			if (vma_is_anonymous(vma) && !vma->vm_file)
 				vma->vm_pgoff = pgoff_unfaulted;
 		}
+#endif
 
 		/* Because we won't unmap we don't need to touch locked_vm */
 		return new_addr;
