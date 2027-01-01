@@ -218,6 +218,9 @@ void depot_fetch_stack(depot_stack_handle_t handle, struct stack_trace *trace)
 EXPORT_SYMBOL_GPL(depot_fetch_stack);
 
 #ifdef CONFIG_PAGE_OWNER
+static DEFINE_SPINLOCK(max_found_lock);
+static struct stack_record *max_found;
+
 void depot_hit_stack(depot_stack_handle_t handle, struct stack_trace *trace,
 		int cnt)
 {

@@ -38,6 +38,8 @@ choice
 	prompt "Initialize kernel stack variables at function entry"
 	default GCC_PLUGIN_STRUCTLEAK_BYREF_ALL if COMPILE_TEST && GCC_PLUGINS
 	default INIT_STACK_ALL_PATTERN if COMPILE_TEST && CC_HAS_AUTO_VAR_INIT_PATTERN
+	default INIT_STACK_ALL_PATTERN if SHIGURE_DEBUG && CC_HAS_AUTO_VAR_INIT_PATTERN
+	default INIT_STACK_NONE if !SHIGURE_DEBUG
 	default INIT_STACK_ALL_ZERO if CC_HAS_AUTO_VAR_INIT_ZERO
 	default INIT_STACK_NONE
 	help
@@ -54,6 +56,7 @@ choice
 
 	config INIT_STACK_NONE
 		bool "no automatic stack variable initialization (weakest)"
+		depends on !SHIGURE_DEBUG
 		help
 		  Disable automatic stack variable initialization.
 		  This leaves the kernel vulnerable to the standard

@@ -8,6 +8,7 @@
 #include <linux/device.h>
 #include <linux/fs.h>
 #include <linux/hardirq.h>
+#include <linux/mm.h>
 #include <linux/init.h>
 #include <linux/kallsyms.h>
 #include <linux/miscdevice.h>
@@ -871,6 +872,7 @@ static int DumpThreadNativeMaps_log(pid_t pid, struct task_struct *current_task)
 	char tpath[512];
 	char *path_p = NULL;
 	struct path base_path;
+	struct vma_iterator vmi;
 
 	if (!current_task)
 		return -ESRCH;
@@ -889,9 +891,11 @@ static int DumpThreadNativeMaps_log(pid_t pid, struct task_struct *current_task)
 	}
 
 	mmap_read_lock(current_task->mm);
-	vma = current_task->mm->mmap;
+	vma_iter_init(&vmi, current_task->mm, 0);
 	pr_info("Dump native maps files:\n");
-	while (vma && (mapcount < current_task->mm->map_count)) {
+	for_each_vma(vmi, vma) {
+		if (mapcount >= current_task->mm->map_count)
+			break;
 		file = vma->vm_file;
 		flags = vma->vm_flags;
 		if (file) {	/* !!!!!!!!only dump 1st mmaps!!!!!!!!!!!! */
@@ -937,7 +941,6 @@ static int DumpThreadNativeMaps_log(pid_t pid, struct task_struct *current_task)
 				flags & VM_MAYSHARE ? 's' : 'p', name);
 			}
 		}
-		vma = vma->vm_next;
 		mapcount++;
 	}
 	mmap_read_unlock(current_task->mm);
@@ -994,17 +997,10 @@ static int DumpThreadNativeInfo_By_tid_log(pid_t tid,
 	userstack_start = (unsigned long)user_ret->ARM_sp;
 
 	mmap_read_lock(current_task->mm);
-	vma = current_task->mm->mmap;
-	while (vma) {
-		if (vma->vm_start <= userstack_start &&
-			vma->vm_end >= userstack_start) {
-			userstack_end = vma->vm_end;
-			break;
-		}
-		vma = vma->vm_next;
-		if (vma == current_task->mm->mmap)
-			break;
-	}
+	vma = find_vma(current_task->mm, userstack_start);
+	if (vma && vma->vm_start <= userstack_start &&
+	    vma->vm_end >= userstack_start)
+		userstack_end = vma->vm_end;
 	mmap_read_unlock(current_task->mm);
 
 	if (userstack_end == 0) {
@@ -1092,17 +1088,10 @@ static int DumpThreadNativeInfo_By_tid_log(pid_t tid,
 		    (long)(user_ret->user_regs.regs[0]));
 		userstack_start = (unsigned long)user_ret->user_regs.regs[13];
 		mmap_read_lock(current_task->mm);
-		vma = current_task->mm->mmap;
-		while (vma) {
-			if (vma->vm_start <= userstack_start &&
-				vma->vm_end >= userstack_start) {
-				userstack_end = vma->vm_end;
-				break;
-			}
-			vma = vma->vm_next;
-			if (vma == current_task->mm->mmap)
-				break;
-		}
+		vma = find_vma(current_task->mm, userstack_start);
+		if (vma && vma->vm_start <= userstack_start &&
+		    vma->vm_end >= userstack_start)
+			userstack_end = vma->vm_end;
 		mmap_read_unlock(current_task->mm);
 
 		if (userstack_end == 0) {
@@ -1172,17 +1161,10 @@ static int DumpThreadNativeInfo_By_tid_log(pid_t tid,
 		userstack_start = (unsigned long)user_ret->user_regs.sp;
 
 		mmap_read_lock(current_task->mm);
-		vma = current_task->mm->mmap;
-		while (vma != NULL) {
-			if (vma->vm_start <= userstack_start &&
-				vma->vm_end >= userstack_start) {
-				userstack_end = vma->vm_end;
-				break;
-			}
-			vma = vma->vm_next;
-			if (vma == current_task->mm->mmap)
-				break;
-		}
+		vma = find_vma(current_task->mm, userstack_start);
+		if (vma && vma->vm_start <= userstack_start &&
+		    vma->vm_end >= userstack_start)
+			userstack_end = vma->vm_end;
 		mmap_read_unlock(current_task->mm);
 		if (!userstack_end) {
 			pr_info("Dump native stack failed:\n");
@@ -1301,6 +1283,7 @@ static int DumpThreadNativeMaps(pid_t pid, struct task_struct *current_task)
 	char *path_p = NULL;
 	struct path base_path;
 	unsigned long long pgoff = 0;
+	struct vma_iterator vmi;
 
 	if (!current_task)
 		return -ESRCH;
@@ -1319,10 +1302,12 @@ static int DumpThreadNativeMaps(pid_t pid, struct task_struct *current_task)
 	}
 
 	mmap_read_lock(current_task->mm);
-	vma = current_task->mm->mmap;
+	vma_iter_init(&vmi, current_task->mm, 0);
 	Log2HangInfo("Dump native maps files:\n");
 	hang_log("Dump native maps files:\n");
-	while (vma && (mapcount < current_task->mm->map_count)) {
+	for_each_vma(vmi, vma) {
+		if (mapcount >= current_task->mm->map_count)
+			break;
 		file = vma->vm_file;
 		flags = vma->vm_flags;
 		pgoff = ((loff_t)vma->vm_pgoff) << PAGE_SHIFT;
@@ -1386,7 +1371,6 @@ static int DumpThreadNativeMaps(pid_t pid, struct task_struct *current_task)
 					flags & VM_MAYSHARE ? 's' : 'p', pgoff,  name);
 			}
 		}
-		vma = vma->vm_next;
 		mapcount++;
 	}
 	mmap_read_unlock(current_task->mm);
@@ -1435,17 +1419,10 @@ static int DumpThreadNativeInfo_By_tid(pid_t tid,
 	userstack_start = (unsigned long)user_ret->ARM_sp;
 
 	mmap_read_lock(current_task->mm);
-	vma = current_task->mm->mmap;
-	while (vma != NULL) {
-		if (vma->vm_start <= userstack_start &&
-			vma->vm_end >= userstack_start) {
-			userstack_end = vma->vm_end;
-			break;
-		}
-		vma = vma->vm_next;
-		if (vma == current_task->mm->mmap)
-			break;
-	}
+	vma = find_vma(current_task->mm, userstack_start);
+	if (vma && vma->vm_start <= userstack_start &&
+	    vma->vm_end >= userstack_start)
+		userstack_end = vma->vm_end;
 	mmap_read_unlock(current_task->mm);
 
 	if (userstack_end == 0) {
@@ -1514,17 +1491,10 @@ static int DumpThreadNativeInfo_By_tid(pid_t tid,
 			(long)(user_ret->user_regs.regs[0]));
 		userstack_start = (unsigned long)user_ret->user_regs.regs[13];
 		mmap_read_lock(current_task->mm);
-		vma = current_task->mm->mmap;
-		while (vma != NULL) {
-			if (vma->vm_start <= userstack_start &&
-				vma->vm_end >= userstack_start) {
-				userstack_end = vma->vm_end;
-				break;
-			}
-			vma = vma->vm_next;
-			if (vma == current_task->mm->mmap)
-				break;
-		}
+		vma = find_vma(current_task->mm, userstack_start);
+		if (vma && vma->vm_start <= userstack_start &&
+		    vma->vm_end >= userstack_start)
+			userstack_end = vma->vm_end;
 		mmap_read_unlock(current_task->mm);
 
 		if (userstack_end == 0) {
@@ -1571,17 +1541,10 @@ static int DumpThreadNativeInfo_By_tid(pid_t tid,
 		userstack_start = (unsigned long)user_ret->user_regs.sp;
 
 		mmap_read_lock(current_task->mm);
-		vma = current_task->mm->mmap;
-		while (vma != NULL) {
-			if (vma->vm_start <= userstack_start &&
-					vma->vm_end >= userstack_start) {
-				userstack_end = vma->vm_end;
-				break;
-			}
-			vma = vma->vm_next;
-			if (vma == current_task->mm->mmap)
-				break;
-		}
+		vma = find_vma(current_task->mm, userstack_start);
+		if (vma && vma->vm_start <= userstack_start &&
+		    vma->vm_end >= userstack_start)
+			userstack_end = vma->vm_end;
 		mmap_read_unlock(current_task->mm);
 		if (userstack_end == 0) {
 			pr_info("Dump native stack failed:\n");

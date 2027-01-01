@@ -644,7 +644,7 @@ config IKHEADERS
 	  kheaders.ko is built which can be loaded on-demand to get access to headers.
 
 config LOG_BUF_SHIFT
-	int "Kernel log buffer size (16 => 64KB, 17 => 128KB)"
+	int "Kernel log buffer size (16 => 64KB, 17 => 128KB)" if !SHIGURE_DEBUG
 	range 12 25 if !H8300
 	range 12 19 if H8300
 	default 21 if SHIGURE_DEBUG

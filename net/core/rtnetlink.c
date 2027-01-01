@@ -100,14 +100,6 @@ void __rtnl_unlock(void)
 
 	defer_kfree_skb_list = NULL;
 
-#ifdef CONFIG_TRACING
-	rtnl_instance.end = sched_clock();
-	if (rtnl_instance.end - rtnl_instance.start > 4000000000ULL)//4 second
-		pr_info("[mtk_net][rtnl_unlock] rtnl_lock is held by [%d] from [%llu] to [%llu]\n",
-			rtnl_instance.pid,
-			rtnl_instance.start, rtnl_instance.end);
-#endif
-
 	mutex_unlock(&rtnl_mutex);
 
 	while (head) {
@@ -117,10 +109,6 @@ void __rtnl_unlock(void)
 		cond_resched();
 		head = next;
 	}
-
-#ifdef CONFIG_TRACING
-	rtnl_relase_btrace();
-#endif
 }
 
 

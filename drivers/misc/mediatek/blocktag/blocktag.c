@@ -182,7 +182,7 @@ static void mtk_btag_pidlog_add(struct request_queue *q, struct bio *bio,
 #if defined(CONFIG_MTK_UFS_BLOCK_IO_LOG) || defined(CONFIG_MMC_BLOCK_IO_LOG)
 	int write = bio_data_dir(bio);
 #endif
-	int major = bio->bi_disk ? MAJOR(bio_dev(bio)) : 0;
+	int major = bio->bi_bdev ? MAJOR(bio_dev(bio)) : 0;
 
 	if (pid != 0xFFFF && major) {
 #ifdef CONFIG_MTK_UFS_BLOCK_IO_LOG

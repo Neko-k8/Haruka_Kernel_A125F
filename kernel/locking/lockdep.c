@@ -3880,11 +3880,9 @@ static int __lock_downgrade(struct lockdep_map *lock, unsigned long ip)
  * Remove the lock to the list of currently held locks - this gets
  * called on mutex_unlock()/spin_unlock*() (or on a failed
  * mutex_lock_interruptible()).
- *
- * @nested is an hysterical artifact, needs a tree wide cleanup.
  */
 static int
-__lock_release(struct lockdep_map *lock, int nested, unsigned long ip)
+__lock_release(struct lockdep_map *lock, unsigned long ip)
 {
 	struct task_struct *curr = current;
 	struct held_lock *hlock;
@@ -4164,7 +4162,7 @@ void lock_release(struct lockdep_map *lock, unsigned long ip)
 	check_flags(flags);
 	current->lockdep_recursion = 1;
 	trace_lock_release(lock, ip);
-	if (__lock_release(lock, nested, ip))
+	if (__lock_release(lock, ip))
 		check_chain_key(current);
 	current->lockdep_recursion = 0;
 	raw_local_irq_restore(flags);
@@ -4572,9 +4570,10 @@ void lockdep_unregister_key(struct lock_class_key *key)
 {
 	struct hlist_head *hash_head = keyhashentry(key);
 	struct lock_class_key *k;
-	struct pending_free *pf;
+	struct lock_class *class;
 	unsigned long flags;
 	bool found = false;
+	int i;
 
 	might_sleep();
 
@@ -4585,7 +4584,6 @@ void lockdep_unregister_key(struct lock_class_key *key)
 	if (!graph_lock())
 		goto out_irq;
 
-	pf = get_pending_free();
 	hlist_for_each_entry_rcu(k, hash_head, hash_entry) {
 		if (k == key) {
 			hlist_del_rcu(&k->hash_entry);
@@ -4594,8 +4592,13 @@ void lockdep_unregister_key(struct lock_class_key *key)
 		}
 	}
 	WARN_ON_ONCE(!found);
-	__lockdep_free_key_range(pf, key, 1);
-	call_rcu_zapped(pf);
+
+	for (i = 0; i < CLASSHASH_SIZE; i++) {
+		hlist_for_each_entry_rcu(class, classhash_table + i, hash_entry) {
+			if (within(class->key, key, sizeof(*key)))
+				zap_class(class);
+		}
+	}
 	graph_unlock();
 out_irq:
 	raw_local_irq_restore(flags);

@@ -19,6 +19,7 @@
 
 #include <linux/oom.h>
 #include <linux/mm.h>
+#include <linux/page_owner.h>
 #include <linux/err.h>
 #include <linux/gfp.h>
 #include <linux/sched.h>

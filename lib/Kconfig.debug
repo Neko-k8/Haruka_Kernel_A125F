@@ -47,14 +47,82 @@ config SHIGURE_DEBUG
 	select MAGIC_SYSRQ
 	select MAGIC_SYSRQ_SERIAL
 	select KFENCE
+	select DEBUG_KERNEL
+	select DEBUG_FS
+	select ARCH_WANT_FRAME_POINTERS
+	select KASAN
+	select UBSAN
+	select UBSAN_SANITIZE_ALL
+	select DEBUG_PAGEALLOC
+	select DEBUG_PAGEALLOC_ENABLE_DEFAULT
+	select PAGE_OWNER
+	select DEBUG_KMEMLEAK
+	select SLUB_DEBUG_ON
+	select SLUB_STATS
+	select DEBUG_OBJECTS
+	select DEBUG_OBJECTS_FREE
+	select DEBUG_OBJECTS_TIMERS
+	select DEBUG_OBJECTS_WORK
+	select DEBUG_OBJECTS_RCU_HEAD
+	select DEBUG_OBJECTS_PERCPU_COUNTER
+	select DEBUG_LIST
+	select DEBUG_PI_LIST
+	select DEBUG_NOTIFIERS
+	select DEBUG_CREDENTIALS
+	select DEBUG_SG
+	select DEBUG_VM
+	select DEBUG_VM_VMACACHE
+	select DEBUG_VM_RB
+	select DEBUG_VM_PGFLAGS
+	select DEBUG_VM_MAPLE_TREE
+	select DEBUG_VIRTUAL
+	select DEBUG_PER_CPU_MAPS
+	select DEBUG_ATOMIC_SLEEP
+	select DEBUG_PREEMPT
+	select DEBUG_TIMEKEEPING
+	select DEBUG_STACK_USAGE
+	select SCHED_STACK_END_CHECK
+	select PROVE_LOCKING
+	select LOCK_STAT
+	select DEBUG_LOCKDEP
+	select SOFTLOCKUP_DETECTOR
+	select DETECT_HUNG_TASK
+	select WQ_WATCHDOG
+	select PANIC_ON_OOPS
+	select BUG_ON_DATA_CORRUPTION
+	select INIT_ON_FREE_DEFAULT_ON
+	select DEBUG_RODATA_TEST
+	select DEBUG_PAGE_REF
+	select DEBUG_WX
+	select ARM64_PTDUMP_DEBUGFS
+	select SCHED_DEBUG
+	select SCHEDSTATS
+	select FTRACE
+	select FUNCTION_TRACER
+	select FUNCTION_GRAPH_TRACER
+	select DYNAMIC_FTRACE
+	select IRQSOFF_TRACER
+	select PREEMPT_TRACER
+	select SCHED_TRACER
+	select STACK_TRACER
+	select FTRACE_SYSCALLS
+	select KPROBES
+	select KPROBE_EVENTS
+	select UPROBE_EVENTS
+	select ANDROID_VENDOR_HOOKS
+	select BLK_DEV_IO_TRACE
+	select PSTORE_FTRACE
 	help
 	  Master debug switch for porting OneUI to this kernel.
 
 	  When enabled, this restores the MTK/Samsung debug features that
-	  are disabled in the production configuration, enlarges the kernel
-	  log buffer, raises the default console loglevel, and adds boot
-	  progress traces in the early init code.  The traces are written to
-	  the persistent ramoops console so they can be inspected through
+	  are disabled in the production configuration, enables the heavy
+	  generic kernel debug and sanitizer suites (KASAN, UBSAN, KFENCE,
+	  lockdep/lockstat, KMEMLEAK, page owner, debug page alloc), ftrace
+	  tracers and persistent pstore diagnostics, enlarges the kernel log
+	  buffer, raises the default console loglevel, and adds boot progress
+	  traces in the early init code.  The traces are written to the
+	  persistent ramoops console so they can be inspected through
 	  /sys/fs/pstore after a boot failure when CONFIG_SHIGURE_DEBUG=y.
 
 	  When disabled, all of these debug features and the ramoops reserved
@@ -87,7 +155,7 @@ config PRINTK_PREFIX_ENHANCE
 	  name. These information can help to analyze issue.
 
 config CONSOLE_LOGLEVEL_DEFAULT
-	int "Default console loglevel (1-15)"
+	int "Default console loglevel (1-15)" if !SHIGURE_DEBUG
 	range 1 15
 	default 8 if SHIGURE_DEBUG
 	default "7"
@@ -647,9 +715,10 @@ config DEBUG_KMEMLEAK
 	  mounted (usually at /sys/kernel/debug).
 
 config DEBUG_KMEMLEAK_EARLY_LOG_SIZE
-	int "Maximum kmemleak early log entries"
+	int "Maximum kmemleak early log entries" if !SHIGURE_DEBUG
 	depends on DEBUG_KMEMLEAK
 	range 200 40000
+	default 40000 if SHIGURE_DEBUG
 	default 16000
 	help
 	  Kmemleak must track all the memory allocations to avoid
@@ -714,6 +783,23 @@ config DEBUG_VM_PGFLAGS
 	depends on DEBUG_VM
 	help
 	  Enables extra validation on page flags operations.
+
+	  If unsure, say N.
+
+config DEBUG_VM_MAPLE_TREE
+	bool "Debug VM maple trees"
+	depends on DEBUG_VM
+	select DEBUG_MAPLE_TREE
+	help
+	  Enable VM maple tree debugging information and extra validations.
+
+	  If unsure, say N.
+
+config DEBUG_MAPLE_TREE
+	bool "Debug maple trees"
+	depends on DEBUG_KERNEL
+	help
+	  Enable maple tree debugging information and extra validations.
 
 	  If unsure, say N.
 

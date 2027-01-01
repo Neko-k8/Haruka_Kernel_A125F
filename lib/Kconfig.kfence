@@ -37,8 +37,7 @@ config KFENCE_STATIC_KEYS
 	  branch may still be an acceptable performance trade-off.
 
 config KFENCE_SAMPLE_INTERVAL
-	int "Default sample interval in milliseconds"
-	default 500 if SHIGURE_DEBUG
+	int "Default sample interval in milliseconds" if !SHIGURE_DEBUG
 	default 100
 	help
 	  The KFENCE sample interval determines the frequency with which heap
@@ -49,9 +48,8 @@ config KFENCE_SAMPLE_INTERVAL
 	  setting "kfence.sample_interval" to a non-zero value enables KFENCE.
 
 config KFENCE_NUM_OBJECTS
-	int "Number of guarded objects available"
+	int "Number of guarded objects available" if !SHIGURE_DEBUG
 	range 1 65535
-	default 63 if SHIGURE_DEBUG
 	default 255
 	help
 	  The number of guarded objects available. For each KFENCE object, 2
